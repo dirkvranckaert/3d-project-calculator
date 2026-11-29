@@ -4092,6 +4092,21 @@ function buildScheduleQueue(order, inputs) {
     }));
 }
 
+// Scheduling mode -> payload fields for the planner. 'queue' puts the plates on
+// the planner queue without a start time; 'first-available' lets the planner
+// pick the slot; anything else is a manual date/time. Returns null when manual
+// mode has no date (caller shows "Start date required").
+function buildScheduleMeta(mode, dateStr, timeStr) {
+  if (mode === 'queue') return { mode: 'queue', startISO: null };
+  if (mode === 'first-available') return { mode: 'first-available', startISO: null };
+  if (!dateStr) return null;
+  return { mode: 'manual', startISO: new Date(`${dateStr}T${timeStr || '08:00'}:00`).toISOString() };
+}
+
+function scheduleButtonLabel(mode) {
+  return mode === 'queue' ? 'Add to Queue' : 'Schedule Jobs';
+}
+
 // Swap a schedule-dialog row toward `direction` (-1 up / +1 down) and reflow
 // the DOM to match, preserving each row's entered values (appendChild moves
 // existing nodes rather than recreating them).
@@ -4179,6 +4194,7 @@ function showSchedulePreview(parsed, plannerPrinters, fileId, project, sourceFil
         <div style="display:flex;gap:16px;align-items:center;margin-bottom:8px">
           <label style="font-size:13px;cursor:pointer;margin:0"><input type="radio" name="sp-mode" value="manual" checked style="margin-right:4px"> Pick date/time</label>
           <label style="font-size:13px;cursor:pointer;margin:0"><input type="radio" name="sp-mode" value="first-available" style="margin-right:4px"> First available slot</label>
+          <label style="font-size:13px;cursor:pointer;margin:0"><input type="radio" name="sp-mode" value="queue" style="margin-right:4px"> Add to queue only (don't schedule)</label>
           <div style="flex:1;text-align:right;font-size:13px;color:var(--text-muted)" id="sp-total">Total: ${Math.floor(totalMins/60)}h ${Math.round(totalMins%60)}m — ${parsed.plates.length} plate${parsed.plates.length > 1 ? 's' : ''}</div>
         </div>
         <div id="sp-manual" style="display:flex;gap:12px;align-items:end">
@@ -4192,6 +4208,9 @@ function showSchedulePreview(parsed, plannerPrinters, fileId, project, sourceFil
         </div>
         <div id="sp-auto" style="display:none;font-size:13px;color:var(--text-muted);padding:6px 0">
           Jobs will be scheduled at the first available moment per printer.
+        </div>
+        <div id="sp-queue" style="display:none;font-size:13px;color:var(--text-muted);padding:6px 0">
+          Jobs will be added to the PrintFarm queue without a start time. Schedule them there later.
         </div>
       </div>
       <div id="sp-rows" style="display:flex;flex-direction:column;gap:12px">${rows.join('')}</div>
@@ -4207,9 +4226,11 @@ function showSchedulePreview(parsed, plannerPrinters, fileId, project, sourceFil
   // Wire up mode toggle + total update
   document.querySelectorAll('input[name="sp-mode"]').forEach(r => {
     r.addEventListener('change', () => {
-      const auto = r.value === 'first-available' && r.checked;
-      document.getElementById('sp-manual').style.display = auto ? 'none' : 'flex';
-      document.getElementById('sp-auto').style.display = auto ? '' : 'none';
+      if (!r.checked) return;
+      document.getElementById('sp-manual').style.display = r.value === 'manual' ? 'flex' : 'none';
+      document.getElementById('sp-auto').style.display = r.value === 'first-available' ? '' : 'none';
+      document.getElementById('sp-queue').style.display = r.value === 'queue' ? '' : 'none';
+      document.getElementById('btn-edit-dialog-save').textContent = scheduleButtonLabel(r.value);
     });
   });
   document.querySelectorAll('[data-sp-check]').forEach(cb => {
@@ -4225,23 +4246,26 @@ function showSchedulePreview(parsed, plannerPrinters, fileId, project, sourceFil
   document.getElementById('btn-edit-dialog-save').onclick = () => confirmSchedulePrint();
 }
 
+// Mode radios are locked while a schedule request is in flight so the button
+// label restored afterwards can never disagree with the selected mode.
+function setScheduleModeLocked(locked) {
+  document.querySelectorAll('input[name="sp-mode"]').forEach(r => { r.disabled = locked; });
+}
+
 async function confirmSchedulePrint() {
   const parsed = window._spParsed;
   if (!parsed) return;
 
   const btn = document.getElementById('btn-edit-dialog-save');
   btn.disabled = true;
-  btn.textContent = 'Scheduling...';
+  setScheduleModeLocked(true);
+  const selectedMode = document.querySelector('input[name="sp-mode"]:checked')?.value || 'manual';
+  btn.textContent = selectedMode === 'queue' ? 'Adding...' : 'Scheduling...';
 
   try {
-    const mode = document.querySelector('input[name="sp-mode"]:checked')?.value || 'manual';
-    let startISO = null;
-    if (mode !== 'first-available') {
-      const d = document.getElementById('sp-date').value;
-      const t = document.getElementById('sp-time').value;
-      if (!d) { await showAlert({ title: 'Scheduler', message: 'Start date required.' }); return; }
-      startISO = new Date(`${d}T${t || '08:00'}:00`).toISOString();
-    }
+    const meta = buildScheduleMeta(selectedMode, document.getElementById('sp-date').value, document.getElementById('sp-time').value);
+    if (!meta) { await showAlert({ title: 'Scheduler', message: 'Start date required.' }); return; }
+    const { mode, startISO } = meta;
 
     // Best-effort: enrich color names from filament-manager. Falls back to
     // hexToName when the sibling app is unreachable or has no matching hex.
@@ -4298,7 +4322,7 @@ async function confirmSchedulePrint() {
       credentials: 'include',
       headers: {
         'Content-Type': 'application/octet-stream',
-        'X-Schedule': encodeURIComponent(JSON.stringify({ plates, startISO, mode: mode === 'first-available' ? 'first-available' : 'manual', project: document.getElementById('sp-project')?.value?.trim() || null })),
+        'X-Schedule': encodeURIComponent(JSON.stringify({ plates, startISO, mode, project: document.getElementById('sp-project')?.value?.trim() || null })),
       },
       body: fileBuffer,
     });
@@ -4310,10 +4334,10 @@ async function confirmSchedulePrint() {
 
     const result = await res.json();
     // Show success dialog — replace body, hide save button, set cancel to "Close"
-    document.getElementById('edit-dialog-title').textContent = 'Print Scheduled!';
+    document.getElementById('edit-dialog-title').textContent = mode === 'queue' ? 'Added to Queue!' : 'Print Scheduled!';
     document.getElementById('edit-dialog-body').innerHTML = `
       <div style="text-align:center;padding:20px">
-        <p style="font-size:16px;margin-bottom:12px">${result.jobs?.length || plates.length} job${(result.jobs?.length || plates.length) > 1 ? 's' : ''} scheduled successfully</p>
+        <p style="font-size:16px;margin-bottom:12px">${result.jobs?.length || plates.length} job${(result.jobs?.length || plates.length) > 1 ? 's' : ''} ${mode === 'queue' ? 'added to the queue' : 'scheduled successfully'}</p>
         <button class="btn btn-primary" onclick="window.open('${esc(plannerPublicUrl || plannerUrl)}', 'printfarm-planner'); closeModal('edit-dialog');">Open PrintFarm Planner</button>
       </div>`;
     document.getElementById('btn-edit-dialog-save').style.display = 'none';
@@ -4322,7 +4346,8 @@ async function confirmSchedulePrint() {
     await showAlert({ title: 'Scheduler', message: 'Schedule failed: ' + e.message });
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Schedule Jobs';
+    setScheduleModeLocked(false);
+    btn.textContent = scheduleButtonLabel(document.querySelector('input[name="sp-mode"]:checked')?.value || 'manual');
     window._spParsed = null;
     window._spFileId = null;
   }
