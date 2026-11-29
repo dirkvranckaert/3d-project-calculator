@@ -4246,12 +4246,19 @@ function showSchedulePreview(parsed, plannerPrinters, fileId, project, sourceFil
   document.getElementById('btn-edit-dialog-save').onclick = () => confirmSchedulePrint();
 }
 
+// Mode radios are locked while a schedule request is in flight so the button
+// label restored afterwards can never disagree with the selected mode.
+function setScheduleModeLocked(locked) {
+  document.querySelectorAll('input[name="sp-mode"]').forEach(r => { r.disabled = locked; });
+}
+
 async function confirmSchedulePrint() {
   const parsed = window._spParsed;
   if (!parsed) return;
 
   const btn = document.getElementById('btn-edit-dialog-save');
   btn.disabled = true;
+  setScheduleModeLocked(true);
   const selectedMode = document.querySelector('input[name="sp-mode"]:checked')?.value || 'manual';
   btn.textContent = selectedMode === 'queue' ? 'Adding...' : 'Scheduling...';
 
@@ -4339,7 +4346,8 @@ async function confirmSchedulePrint() {
     await showAlert({ title: 'Scheduler', message: 'Schedule failed: ' + e.message });
   } finally {
     btn.disabled = false;
-    btn.textContent = scheduleButtonLabel(selectedMode);
+    setScheduleModeLocked(false);
+    btn.textContent = scheduleButtonLabel(document.querySelector('input[name="sp-mode"]:checked')?.value || 'manual');
     window._spParsed = null;
     window._spFileId = null;
   }
