@@ -4,6 +4,7 @@
 /*  State                                                              */
 /* ================================================================== */
 let projects = [];
+let projectCategories = [];
 let printers = [];
 let materials = [];
 let extraCostItems = [];
@@ -12,16 +13,14 @@ let editingProjectId = null;
 let editingPlateId = null;
 let editingPlateProjectId = null;
 let searchQuery = '';
-let showArchived = false;
-let archivedCountCache = 0;
+let projectCategoryFilter = 0; // 0 is All, a grid filter.
 let currentView = 'list'; // 'list' or 'detail'
 let currentProjectId = null;
 // Project whose "How these numbers are built" block the user expanded; the block is
 // collapsed by default and re-renders rebuild the DOM, so this keeps it open meanwhile.
 let calcExplainOpenId = null;
 let currentDetailTab = 'print'; // 'print' | 'design'
-// Project fetched by id but absent from `projects` (e.g. an archived project on a
-// direct load / refresh). Kept out of `projects` so the list stays API-filtered.
+// Project fetched by id but absent from the last list response.
 let detachedProject = null;
 
 // Verify Batch modal state
@@ -353,10 +352,9 @@ let filamentAvailable = false;
 let filamentPublicUrl = '';
 
 async function loadAll() {
-  const projUrl = '/api/projects?lite=1' + (showArchived ? '&archived=1' : '');
-  [projects, printers, materials, extraCostItems, settings] = await Promise.all([
-    GET(projUrl), GET('/api/printers'), GET('/api/materials'),
-    GET('/api/extra-costs'), GET('/api/settings'),
+  [projects, printers, materials, extraCostItems, settings, projectCategories] = await Promise.all([
+    GET('/api/projects?lite=1&archived=1'), GET('/api/printers'), GET('/api/materials'),
+    GET('/api/extra-costs'), GET('/api/settings'), GET('/api/project-categories'),
   ]);
   // Discover sibling apps
   GET('/api/discover').then(d => {
@@ -370,18 +368,15 @@ async function loadAll() {
     }
   }).catch(() => {});
   applyTheme(settings.theme || 'system');
-  GET('/api/projects/archived-count').then(r => { archivedCountCache = r.count; });
   render();
 }
 
 async function reloadProjects() {
-  projects = await GET('/api/projects?lite=1' + (showArchived ? '&archived=1' : ''));
-  GET('/api/projects/archived-count').then(r => { archivedCountCache = r.count; });
+  projects = await GET('/api/projects?lite=1&archived=1');
   render();
 }
 
-// Resolve a project by id. Always use this instead of `projects.find(...)`: an
-// archived project opened directly is held in `detachedProject`, outside the list.
+// Resolve a project by id, including direct links absent from the last list.
 // Returns the live object, so in-place mutations reach whichever store holds it.
 function findProject(id) {
   return projects.find(p => p.id === id)
@@ -389,8 +384,7 @@ function findProject(id) {
 }
 
 // Store a freshly fetched full project. If it isn't part of the loaded list it is
-// held aside instead of injected, so the list keeps showing exactly what the API
-// returned for the current archive filter.
+// held aside instead of injected, so the list keeps its membership.
 function storeLoadedProject(full) {
   if (!full) return null; // api() returns null on 401 and redirects to /login
   full._full = true;
@@ -424,8 +418,7 @@ function render() {
     currentProjectId = route.projectId;
     newBtn.style.display = 'none';
     const p = findProject(route.projectId);
-    // Not in the loaded list (archived projects are filtered out of it), or only
-    // lite data (no full extras/plates) — fetch the full project by id.
+    // Fetch full detail by id when the project is missing or has lite data.
     if (!p || !p._full) {
       el.innerHTML = `<div style="text-align:center;padding:40px;color:var(--text-muted)">Loading...</div>`;
       GET(`/api/projects/${route.projectId}`).then(full => {
@@ -455,37 +448,45 @@ function render() {
 /*  LIST VIEW — summary cards                                          */
 /* ================================================================== */
 function renderListView() {
-  if (!projects || projects.length === 0) {
-    return `<div class="empty-state">
+  const categories = [{ id: 0, name: 'All' }, ...projectCategories];
+  const tabs = `<nav class="project-category-tabs" aria-label="Project categories">
+    ${categories.map(({ id, name }) => {
+      const active = id === projectCategoryFilter;
+      return `<button type="button" class="tab ${active ? 'active' : ''}" aria-pressed="${active}"
+        onclick="filterProjectCategory(${id})">${esc(name)}</button>`;
+    }).join('')}
+  </nav>`;
+  const searchBar = `<div class="search-bar">
+    <div class="search-bar-row">
+      <input type="text" id="search-input" placeholder="Search projects..." value="${escAttr(searchQuery)}" oninput="onSearch(this.value)">
+    </div>
+  </div>`;
+
+  if (projects.length === 0) {
+    return searchBar + tabs + `<div class="empty-state">
       <h2>No projects yet</h2>
       <p>Create your first 3D printing project to start calculating costs and pricing.</p>
       <button class="btn btn-primary" onclick="openProjectModal()">+ New Project</button>
     </div>`;
   }
 
-  let filtered = projects;
-  if (searchQuery) {
-    const q = searchQuery.toLowerCase();
-    filtered = projects.filter(p =>
-      (p.name || '').toLowerCase().includes(q) ||
-      (p.customer_name || '').toLowerCase().includes(q) ||
-      (p.tags || '').toLowerCase().includes(q)
-    );
-  }
-
-  const archiveToggle = `<label class="archive-toggle"><input type="checkbox" ${showArchived ? 'checked' : ''} onchange="toggleShowArchived(this.checked)"> Show archived${archivedCountCache > 0 ? ` (${archivedCountCache})` : ''}</label>`;
-  const searchBar = `<div class="search-bar">
-    <div class="search-bar-row">
-      <input type="text" id="search-input" placeholder="Search projects..." value="${esc(searchQuery)}" oninput="onSearch(this.value)">
-      ${archiveToggle}
-    </div>
-  </div>`;
-
+  const q = searchQuery.toLowerCase();
+  const filtered = projects.filter(p =>
+    (!projectCategoryFilter || p.category_id === projectCategoryFilter) &&
+    [p.name, p.customer_name, p.tags].some(value => (value || '').toLowerCase().includes(q))
+  );
   if (filtered.length === 0) {
-    return searchBar + `<div class="empty-state"><p>No projects match "${esc(searchQuery)}"</p></div>`;
+    const message = searchQuery ? `No projects match "${esc(searchQuery)}"` : 'No projects in this category.';
+    return searchBar + tabs + `<div class="empty-state"><p>${message}</p></div>`;
   }
 
-  return searchBar + `<div class="project-grid">${filtered.map(p => renderSummaryCard(p)).join('')}</div>`;
+  return searchBar + tabs + `<div class="project-grid">${filtered.map(p => renderSummaryCard(p)).join('')}</div>`;
+}
+
+function filterProjectCategory(id) {
+  projectCategoryFilter = id;
+  render();
+  document.querySelector('.project-category-tabs .active')?.focus();
 }
 
 function onSearch(q) {
@@ -2133,13 +2134,15 @@ function showProjectContextMenu(e, projectId, fromButton) {
   menu.className = 'context-menu';
   menu.id = 'context-menu';
   const p = findProject(projectId);
-  const archiveLabel = p?.archived ? 'Unarchive' : 'Archive';
+  if (!p) return;
+  const archiveLabel = p.archived ? 'Unarchive' : 'Archive';
   menu.innerHTML = `
     <button onclick="navigateToProject(${projectId})">Open</button>
     <button onclick="duplicateProject(${projectId})">Duplicate</button>
     <button onclick="openProjectModal(${projectId})">Edit</button>
     <button onclick="toggleArchive(${projectId})">${archiveLabel}</button>
-    <button class="danger" onclick="deleteProject(${projectId},event)">Delete</button>`;
+    <button class="danger" onclick="deleteProject(${projectId},event)">Delete</button>
+    ${projectCategoryPicker(p)}`;
   document.body.appendChild(menu);
   // Position
   const x = fromButton ? e.currentTarget.getBoundingClientRect().right : e.clientX;
@@ -2155,6 +2158,26 @@ function closeContextMenu() {
 }
 
 function navigateToProject(id) { closeContextMenu(); navigate(`#/project/${id}`); }
+
+function projectCategoryPicker(project) {
+  return `<label class="project-category-picker" onclick="event.stopPropagation()">Category
+    <select aria-label="Category" onchange="changeProjectCategory(${project.id}, Number(this.value))">
+      ${projectCategories.map(({ id, name }) =>
+        `<option value="${id}" ${id === project.category_id ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+    </select>
+  </label>`;
+}
+
+async function changeProjectCategory(projectId, categoryId) {
+  closeContextMenu();
+  hideBottomSheet();
+  try {
+    const updated = await PATCH(`/api/projects/${projectId}/category`, { category_id: categoryId });
+    if (updated) await reloadProjects();
+  } catch (e) {
+    await showAlert({ title: 'Could not update project category', message: e.message });
+  }
+}
 
 async function toggleArchive(id) {
   closeContextMenu();
@@ -2182,11 +2205,6 @@ function switchDetailTab(tab, projectId) {
     .forEach(btn => btn.classList.toggle('active', btn.dataset.dtab === tab));
   document.querySelectorAll('.detail-tab-pane')
     .forEach(pane => pane.classList.toggle('hidden', pane.dataset.pane !== tab));
-}
-
-async function toggleShowArchived(checked) {
-  showArchived = checked;
-  await reloadProjects();
 }
 
 async function duplicateProject(id) {
@@ -2613,7 +2631,6 @@ async function deleteProject(id, e) {
   // Remove from UI immediately
   projects = projects.filter(p => p.id !== id);
   if (detachedProject && detachedProject.id === id) detachedProject = null;
-  archivedCountCache = projects.filter(p => p.archived).length;
   window.location.hash = '#/';
   render();
   // Delete in background
@@ -2714,8 +2731,6 @@ function lockDerivedPrice(productionCost, marginPct, vatRate, designTotalExcl = 
 
 async function promptTargetMargin(projectId, current, exact = null) {
   const maxPct = MAX_MARGIN_PCT;
-  // findProject, not projects.find: an archived project opened by URL lives in
-  // `detachedProject`, and a miss would skip the derived-price validation.
   const proj = findProject(projectId);
   const lockCost = proj?.calculation?.pricing?.productionCost;
   const lockDesign = proj?.calculation?.designCosts?.designTotal || 0;
@@ -3387,12 +3402,42 @@ function renderSettingsTab(tab) {
   const el = document.getElementById('settings-content');
   switch (tab) {
     case 'general': el.innerHTML = renderGeneralSettings(); break;
+    case 'categories': el.innerHTML = renderProjectCategorySettings(); break;
     case 'printers': el.innerHTML = renderPrintersSettings(); break;
     case 'materials': el.innerHTML = renderMaterialsSettings(); break;
     case 'extras': el.innerHTML = renderExtrasSettings(); break;
     case 'margins': el.innerHTML = renderMarginsSettings(); break;
     case 'theme': el.innerHTML = renderThemeSettings(); break;
     case 'apps': el.innerHTML = '<p style="color:var(--text-muted)">Loading...</p>'; renderConnectedApps(el); break;
+  }
+}
+
+function renderProjectCategorySettings() {
+  return `${projectCategories.map(({ name }) => `<div class="settings-list-item">${esc(name)}</div>`).join('')}
+    <form class="settings-row project-category-form" onsubmit="addProjectCategory(event)">
+      <label for="project-category-name">New category</label>
+      <input type="text" id="project-category-name" name="name" required>
+      <button type="submit" class="btn btn-primary">Add Category</button>
+    </form>`;
+}
+
+async function addProjectCategory(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('button');
+  if (submit.disabled) return;
+  submit.disabled = true;
+  try {
+    const category = await POST('/api/project-categories', { name: form.elements.name.value });
+    if (!category) return;
+    projectCategories.push(category);
+    projectCategories.sort((a, b) => a.id - b.id);
+    if (currentView === 'list') render();
+    if (activeSettingsTab === 'categories') renderSettingsTab('categories');
+  } catch (e) {
+    await showAlert({ title: 'Category not added', message: e.message });
+  } finally {
+    submit.disabled = false;
   }
 }
 
@@ -4416,6 +4461,7 @@ function showProjectBottomSheet(projectId) {
     <button class="bottom-sheet-item" onclick="hideBottomSheet();openProjectModal(${projectId})">Edit</button>
     <button class="bottom-sheet-item" onclick="hideBottomSheet();toggleArchive(${projectId})">${archiveLabel}</button>
     <button class="bottom-sheet-item danger" onclick="hideBottomSheet();deleteProject(${projectId},event)">Delete</button>
+    ${projectCategoryPicker(p)}
   `);
 }
 

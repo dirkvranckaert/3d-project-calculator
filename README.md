@@ -156,6 +156,8 @@ Packaging, hardware, shipping items:
 | `PUT/DELETE` | `/api/extra-costs/:id` | Update/delete extra cost item |
 | `GET/POST` | `/api/projects` | List/create projects |
 | `GET/PUT/DELETE` | `/api/projects/:id` | Get/update/delete project |
+| `GET/POST` | `/api/project-categories` | List/create project categories |
+| `PATCH` | `/api/projects/:id/category` | Set a project's category |
 | `POST` | `/api/projects/:id/plates` | Add plate to project |
 | `PUT/DELETE` | `/api/projects/:id/plates/:plateId` | Update/delete plate |
 | `POST` | `/api/projects/:id/plates/:plateId/duplicate` | Duplicate plate (production plates only) |
@@ -163,6 +165,17 @@ Packaging, hardware, shipping items:
 | `POST` | `/api/calculate` | Stateless calculation |
 | `GET` | `/api/export` | Full JSON backup |
 | `GET` | `/api/config` | App version |
+
+### Project categories
+
+- Category routes require the same authentication as the project list. `GET /api/project-categories` returns `[{ id, name }]` in tab order. Default, Archived and Customer Request have IDs 1, 2 and 3. All is a grid filter.
+- `POST /api/project-categories` takes `{ "name": "Prototypes" }` and returns the created category with status 201. Names are trimmed and normalized to Unicode NFC. Empty names, names longer than 60 characters and names containing control characters return 400. Case-insensitive duplicates and the reserved name All return 409.
+- `PATCH /api/projects/:id/category` takes an integer `category_id` and returns `{ ok, category_id, archived }`. Missing or unknown category IDs return 400. A missing project returns 404.
+- Full and lite project responses expose the effective `category_id`. New projects and copies start in Default. Importing 3MF plates keeps the destination project's category.
+- Archived projects remain excluded from `GET /api/projects` unless `archived=1` is set, and remain accessible by ID. Moving to Archived preserves the prior active category for the legacy Archive/Unarchive toggle. Selecting an active category directly restores the project into that category.
+- The JSON backup includes `project_categories` alongside stored project rows. The stored `active_category_id` is null for Default and retains the restore destination while archived.
+
+Run the [Postman smoke collection](postman/collections/project-categories) against a disposable local database. Use CLI environment overrides for `base_url`, `calc_admin_user` and `calc_admin_pass`. The collection creates a fictional category and project.
 
 ## Tests
 

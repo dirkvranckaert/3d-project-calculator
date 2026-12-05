@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const { streamToFile } = require('./lib/stream-upload');
 const express = require('express');
-const { getDb, getSetting, setSetting, getAllSettings } = require('./db');
+const { getDb, getSetting, setSetting, getAllSettings, DEFAULT_CATEGORY_ID, ARCHIVED_CATEGORY_ID } = require('./db');
 const calc = require('./calc');
 const { parse3mf, extractThumbnails } = require('./parse3mf');
 const sharedAuth = require('./shared-auth');
@@ -471,6 +471,11 @@ function buildTestPrints(db, projectId, settings) {
   return { testPrints, testPrintPlates: allTestPrintPlates };
 }
 
+function projectWithCategory({ active_category_id, ...project }) {
+  const category_id = project.archived ? ARCHIVED_CATEGORY_ID : (active_category_id ?? DEFAULT_CATEGORY_ID);
+  return { ...project, category_id };
+}
+
 function enrichProject(db, project) {
   // Plates with printer + material info
   const plates = db.prepare(`
@@ -576,7 +581,7 @@ function enrichProject(db, project) {
   });
 
   return {
-    ...project,
+    ...projectWithCategory(project),
     plates,
     // effective_* = what the totals use (order-quantity-linked lines resolved), so
     // the UI never re-derives it and cannot drift from calc.js.
@@ -592,6 +597,30 @@ function enrichProject(db, project) {
     calculation,
   };
 }
+
+function listProjectCategories(db) {
+  return db.prepare('SELECT id, name FROM project_categories ORDER BY id').all();
+}
+
+app.get('/api/project-categories', (_req, res) => {
+  res.json(listProjectCategories(getDb()));
+});
+
+app.post('/api/project-categories', (req, res) => {
+  const rawName = req.body?.name;
+  const name = typeof rawName === 'string' ? rawName.trim().normalize('NFC') : '';
+  if (!name || [...name].length > 60 || /\p{Cc}/u.test(name)) {
+    return res.status(400).json({ error: 'Enter a category name of 1–60 characters with no control characters.' });
+  }
+  const nameKey = name.toLowerCase();
+  const db = getDb();
+  const category = nameKey === 'all' ? null : db.prepare(`
+    INSERT INTO project_categories (name, name_key) VALUES (?, ?)
+    ON CONFLICT(name_key) DO NOTHING RETURNING id, name
+  `).get(name, nameKey);
+  if (!category) return res.status(409).json({ error: 'That category name is already in use.' });
+  res.status(201).json(category);
+});
 
 app.get('/api/projects/archived-count', (_req, res) => {
   const c = getDb().prepare('SELECT COUNT(*) as count FROM projects WHERE archived = 1').get();
@@ -683,7 +712,7 @@ function enrichProjectLite(db, project) {
   });
 
   return {
-    ...project,
+    ...projectWithCategory(project),
     plates: plates.map(p => ({ id: p.id, name: p.name, enabled: p.enabled })),
     extra_hours: extraHours.map(e => ({
       id: e.id,
@@ -873,9 +902,9 @@ app.post('/api/projects/:id/duplicate', (req, res) => {
   // The margin lock is a pricing policy, not a recorded sale, so it follows the
   // copy — unlike actual_sales_price, which stays empty on a duplicate.
   // Deliberately NOT copied: id, created_at/updated_at (new row), actual_sales_price
-  // (a recorded sale), archived (a copy starts active). Every other projects column
-  // is listed below; tests/plate-mode-followups-2146.test.js fails if a column is
-  // added to the table without being copied or excluded here.
+  // (a recorded sale), archived and active_category_id (a copy starts in Default).
+  // Every other projects column is listed below. The duplication regression test
+  // requires new columns to be copied or explicitly excluded.
   // One transaction: a failure anywhere (project row, plates, dependent rows, test
   // prints, re-wiring) rolls the whole copy back, never a partial duplicate.
   const newId = db.transaction(() => {
@@ -958,6 +987,22 @@ app.patch('/api/projects/:id/archive', (req, res) => {
   if (!project) return res.status(404).json({ error: 'Not found' });
   db.prepare('UPDATE projects SET archived = ? WHERE id = ?').run(project.archived ? 0 : 1, req.params.id);
   res.json({ ok: true, archived: !project.archived });
+});
+
+app.patch('/api/projects/:id/category', (req, res) => {
+  const db = getDb();
+  const categoryId = req.body?.category_id;
+  if (!Number.isSafeInteger(categoryId) || !db.prepare('SELECT 1 FROM project_categories WHERE id = ?').get(categoryId)) {
+    return res.status(400).json({ error: 'Select an existing project category.' });
+  }
+
+  const archived = categoryId === ARCHIVED_CATEGORY_ID;
+  const result = archived
+    ? db.prepare('UPDATE projects SET archived = 1 WHERE id = ?').run(req.params.id)
+    : db.prepare('UPDATE projects SET archived = 0, active_category_id = ? WHERE id = ?')
+      .run(categoryId === DEFAULT_CATEGORY_ID ? null : categoryId, req.params.id);
+  if (!result.changes) return res.status(404).json({ error: 'Not found' });
+  res.json({ ok: true, category_id: categoryId, archived });
 });
 
 app.patch('/api/projects/:id/custom', (req, res) => {
@@ -2050,6 +2095,7 @@ app.get('/api/export', (_req, res) => {
     })),
     materials: db.prepare('SELECT * FROM materials').all(),
     extra_cost_items: db.prepare('SELECT * FROM extra_cost_items').all(),
+    project_categories: listProjectCategories(db),
     projects: db.prepare('SELECT * FROM projects').all().map(p => ({
       ...p,
       plates: db.prepare('SELECT * FROM project_plates WHERE project_id = ?').all(p.id),

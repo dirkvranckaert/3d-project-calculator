@@ -1,0 +1,16 @@
+$kind: http-request
+name: reject duplicate category
+order: 3000
+url: '{{base_url}}/api/project-categories'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"name":"{{category_name}}"}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('HTTP 409', () => pm.response.to.have.status(409));

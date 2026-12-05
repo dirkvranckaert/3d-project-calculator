@@ -1,0 +1,15 @@
+$kind: http-request
+name: list categories
+order: 4000
+url: '{{base_url}}/api/project-categories'
+method: GET
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('HTTP 200', () => pm.response.to.have.status(200));
+      const categories = pm.response.json();
+      pm.test('Built-ins lead and the created category is last', () => {
+        pm.expect(categories.slice(0, 3).map(category => category.name)).to.eql(['Default', 'Archived', 'Customer Request']);
+        pm.expect(categories[categories.length - 1].id).to.eql(Number(pm.collectionVariables.get('category_id')));
+      });
