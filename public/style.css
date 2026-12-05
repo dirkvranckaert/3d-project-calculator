@@ -1909,6 +1909,10 @@ select.inline-input { width: auto !important; max-width: 160px; text-align: left
   overflow-wrap: anywhere;
   pointer-events: none;
 }
+/* Keep the dialog footer above an overlapping project notice. */
+#dialog-modal.open ~ #project-error-notice:not(:empty) {
+  z-index: 199;
+}
 .dialog-input-error {
   margin-top: 6px;
   font-size: 12px;
