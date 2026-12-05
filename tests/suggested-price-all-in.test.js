@@ -198,7 +198,8 @@ vm.createContext(sandbox2);
 vm.runInContext(
   extractFn('fmt') + '\n' + extractFn('fmtPct') + '\n' + extractFn('allInBasisText') + '\n' + extractFn('lockBadge') + '\n' + extractFn('lockSeedMarginPct') + '\n' + extractFn('lockPromptArgs') + '\n' +
   extractFn('renderPricingSection') + '\n' + extractFn('renderSummaryCard') + '\n' +
-  'function renderTagsPills() { return ""; }\nfunction esc(s) { return String(s); }',
+  'function renderTagsPills() { return ""; }\nfunction esc(s) { return String(s); }\n' +
+  APP_JS.match(/^function escAttr\(.*$/m)[0],
   sandbox2
 );
 const asProject2 = (calculation, sep) => ({

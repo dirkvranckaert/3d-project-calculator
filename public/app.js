@@ -372,8 +372,18 @@ async function loadAll() {
 }
 
 async function reloadProjects() {
-  projects = await GET('/api/projects?lite=1&archived=1');
+  const rows = await GET('/api/projects?lite=1&archived=1');
+  const categories = await GET('/api/project-categories');
+  if (!rows || !categories) return;
+  projects = rows;
+  mergeProjectCategories(categories);
   render();
+}
+
+function mergeProjectCategories(categories) {
+  // Categories are append-only. Keep local additions made during a grid refresh.
+  const byId = new Map([...projectCategories, ...categories].map(category => [category.id, category]));
+  projectCategories = [...byId.values()].sort((a, b) => a.id - b.id);
 }
 
 // Resolve a project by id, including direct links absent from the last list.
@@ -411,6 +421,10 @@ function render() {
   const route = parseRoute();
   const el = document.getElementById('main');
   const newBtn = document.getElementById('btn-new-project');
+  const focused = document.activeElement;
+  const focusedCard = focused.closest('.summary-card') || focused.closest('.context-menu')?.previousElementSibling;
+  const focusedMoreId = focusedCard?.querySelector('.project-more').id;
+  closeContextMenu();
 
   if (route.view === 'detail') {
     currentView = 'detail';
@@ -439,7 +453,13 @@ function render() {
     currentView = 'list';
     currentProjectId = null;
     newBtn.style.display = '';
+    const tabScroll = el.querySelector('.project-category-tabs')?.scrollLeft ?? 0;
     el.innerHTML = renderListView();
+    el.querySelector('.project-category-tabs').scrollLeft = tabScroll;
+    if (focusedMoreId) {
+      const focusTarget = document.getElementById(focusedMoreId) || el.querySelector('.project-category-tabs .active');
+      focusTarget?.focus();
+    }
     setTimeout(attachLongPress, 0);
   }
 }
@@ -528,7 +548,8 @@ function renderSummaryCard(p) {
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
         ${hasPlates ? `<span class="project-price-badge ${indicator || 'green'}">${fmt(displayPrice)}</span>` : `<span class="project-price-badge" style="opacity:.4">No plates</span>`}
-        <button class="btn-icon mobile-only" title="More" onclick="event.stopPropagation();showProjectContextMenu(event,${p.id},true)">
+        <button type="button" class="btn-icon project-more" id="project-more-${p.id}" title="More"
+          aria-label="More actions for ${escAttr(p.name)}" aria-expanded="false" onclick="showProjectContextMenu(event,${p.id},true)">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>
         </button>
       </div>
@@ -2125,36 +2146,64 @@ async function saveDesignNotes(projectId, value) {
 function showProjectContextMenu(e, projectId, fromButton) {
   e.preventDefault();
   e.stopPropagation();
-  if (isTouchDevice || window.innerWidth <= 480) {
+  const keyboard = fromButton && e.detail === 0;
+  if (!keyboard && (isTouchDevice || window.innerWidth <= 480)) {
+    closeContextMenu();
     showProjectBottomSheet(projectId);
     return;
   }
-  closeContextMenu();
+  const card = e.currentTarget.closest('.summary-card');
+  const trigger = card.querySelector('.project-more');
+  const wasOpen = trigger.getAttribute('aria-expanded') === 'true';
+  closeContextMenu(fromButton && wasOpen);
+  if (fromButton && wasOpen) return;
+  const p = findProject(projectId);
+  if (!p) return;
   const menu = document.createElement('div');
   menu.className = 'context-menu';
   menu.id = 'context-menu';
-  const p = findProject(projectId);
-  if (!p) return;
   const archiveLabel = p.archived ? 'Unarchive' : 'Archive';
   menu.innerHTML = `
     <button onclick="navigateToProject(${projectId})">Open</button>
     <button onclick="duplicateProject(${projectId})">Duplicate</button>
-    <button onclick="openProjectModal(${projectId})">Edit</button>
+    <button onclick="closeContextMenu();openProjectModal(${projectId})">Edit</button>
     <button onclick="toggleArchive(${projectId})">${archiveLabel}</button>
-    <button class="danger" onclick="deleteProject(${projectId},event)">Delete</button>
+    <button class="danger" onclick="closeContextMenu(true);deleteProject(${projectId},event)">Delete</button>
     ${projectCategoryPicker(p)}`;
-  document.body.appendChild(menu);
-  // Position
-  const x = fromButton ? e.currentTarget.getBoundingClientRect().right : e.clientX;
-  const y = fromButton ? e.currentTarget.getBoundingClientRect().bottom : e.clientY;
-  menu.style.left = Math.min(x, window.innerWidth - menu.offsetWidth - 8) + 'px';
-  menu.style.top = Math.min(y, window.innerHeight - menu.offsetHeight - 8) + 'px';
-  setTimeout(() => document.addEventListener('click', closeContextMenu, { once: true }), 10);
+  // Keep the popup beside its card in tab order.
+  card.after(menu);
+  trigger.setAttribute('aria-expanded', 'true');
+  const rect = trigger.getBoundingClientRect();
+  const x = fromButton ? rect.right : e.clientX;
+  const y = fromButton ? rect.bottom : e.clientY;
+  menu.style.left = Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+  menu.querySelector('button').focus({ preventScroll: true });
 }
 
-function closeContextMenu() {
-  const m = document.getElementById('context-menu');
-  if (m) m.remove();
+function closeContextMenu(restoreFocus = false) {
+  const menu = document.getElementById('context-menu');
+  if (!menu) return;
+  const trigger = menu.previousElementSibling.querySelector('.project-more');
+  menu.remove();
+  trigger.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) trigger.focus({ preventScroll: true });
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !e.defaultPrevented && document.getElementById('context-menu')) {
+    e.preventDefault();
+    closeContextMenu(true);
+  }
+});
+
+for (const event of ['click', 'focusin']) {
+  document.addEventListener(event, e => {
+    const menu = document.getElementById('context-menu');
+    if (menu && !menu.contains(e.target) && !menu.previousElementSibling.contains(e.target)) {
+      closeContextMenu();
+    }
+  });
 }
 
 function navigateToProject(id) { closeContextMenu(); navigate(`#/project/${id}`); }
@@ -2169,7 +2218,7 @@ function projectCategoryPicker(project) {
 }
 
 async function changeProjectCategory(projectId, categoryId) {
-  closeContextMenu();
+  closeContextMenu(true);
   hideBottomSheet();
   try {
     const updated = await PATCH(`/api/projects/${projectId}/category`, { category_id: categoryId });
@@ -2180,7 +2229,7 @@ async function changeProjectCategory(projectId, categoryId) {
 }
 
 async function toggleArchive(id) {
-  closeContextMenu();
+  closeContextMenu(true);
   await PATCH(`/api/projects/${id}/archive`);
   await reloadProjects();
 }
@@ -3430,8 +3479,7 @@ async function addProjectCategory(event) {
   try {
     const category = await POST('/api/project-categories', { name: form.elements.name.value });
     if (!category) return;
-    projectCategories.push(category);
-    projectCategories.sort((a, b) => a.id - b.id);
+    mergeProjectCategories([category]);
     if (currentView === 'list') render();
     if (activeSettingsTab === 'categories') renderSettingsTab('categories');
   } catch (e) {

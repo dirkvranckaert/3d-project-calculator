@@ -1211,6 +1211,11 @@ input:focus, select:focus, textarea:focus {
   cursor: pointer;
 }
 .context-menu button:hover { background: var(--surface-hover); }
+.project-more:focus-visible,
+.context-menu :is(button, select):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
 .context-menu button.danger { color: var(--danger); }
 .context-menu button.danger:hover { background: var(--danger-tint); }
 .project-category-picker {
@@ -1632,9 +1637,6 @@ select.inline-input { width: auto !important; max-width: 160px; text-align: left
 }
 .search-bar-row input { flex: 1; }
 
-/* Mobile-only elements */
-.mobile-only { display: none; }
-
 /* ================================================================== */
 /*  Responsive                                                         */
 /* ================================================================== */
@@ -1663,9 +1665,6 @@ select.inline-input { width: auto !important; max-width: 160px; text-align: left
   .detail-topbar { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
   .detail-topbar-title h2 { font-size: 16px; }
   .detail-topbar-actions { width: 100%; justify-content: flex-end; }
-
-  /* Show mobile-only elements */
-  .mobile-only { display: inline-flex; }
 
   /* Hide less important columns on mobile */
   .col-hide-mobile { display: none; }
