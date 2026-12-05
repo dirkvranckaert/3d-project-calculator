@@ -198,9 +198,17 @@ function applyTheme(mode) {
 /* ================================================================== */
 /*  Modal helpers                                                      */
 /* ================================================================== */
-function openModal(id) { document.getElementById(id).classList.add('open'); }
+function openModal(id, returnFocusId) {
+  const modal = document.getElementById(id);
+  if (returnFocusId) modal.dataset.returnFocusId = returnFocusId;
+  modal.classList.add('open');
+}
 function closeModal(id) {
-  document.getElementById(id).classList.remove('open');
+  const modal = document.getElementById(id);
+  modal.classList.remove('open');
+  const { returnFocusId } = modal.dataset;
+  delete modal.dataset.returnFocusId;
+  if (returnFocusId) document.getElementById(returnFocusId)?.focus({ preventScroll: true });
   // Abort any in-flight map/parse requests when edit-dialog is closed
   if (id === 'edit-dialog' && mapAbortController) { mapAbortController.abort(); mapAbortController = null; }
 }
@@ -371,13 +379,21 @@ async function loadAll() {
   render();
 }
 
+let projectReloadVersion = 0;
 async function reloadProjects() {
-  const rows = await GET('/api/projects?lite=1&archived=1');
-  const categories = await GET('/api/project-categories');
-  if (!rows || !categories) return;
-  projects = rows;
-  mergeProjectCategories(categories);
-  render();
+  const version = ++projectReloadVersion;
+  const [rows, categories] = await Promise.allSettled([
+    GET('/api/projects?lite=1&archived=1'), GET('/api/project-categories'),
+  ]);
+  if (version !== projectReloadVersion) return;
+  if (rows.value) projects = rows.value;
+  if (categories.value) mergeProjectCategories(categories.value);
+  if (rows.value || categories.value) render();
+
+  const errors = [];
+  if (rows.status === 'rejected') errors.push(`Projects: ${rows.reason.message}`);
+  if (categories.status === 'rejected') errors.push(`Project categories: ${categories.reason.message}`);
+  if (errors.length) await showAlert({ title: 'Could not refresh project grid', message: errors.join('\n') });
 }
 
 function mergeProjectCategories(categories) {
@@ -458,7 +474,7 @@ function render() {
     el.querySelector('.project-category-tabs').scrollLeft = tabScroll;
     if (focusedMoreId) {
       const focusTarget = document.getElementById(focusedMoreId) || el.querySelector('.project-category-tabs .active');
-      focusTarget?.focus();
+      focusTarget?.focus({ preventScroll: true });
     }
     setTimeout(attachLongPress, 0);
   }
@@ -596,7 +612,7 @@ function renderDetailView(p) {
         ${p.is_custom ? 'Include setup & design work ✓' : 'Include setup & design work'}
       </button>
       <button class="btn btn-sm" onclick="openProjectModal(${p.id})">Edit</button>
-      <button class="btn btn-sm btn-danger" onclick="deleteProject(${p.id},event)">Delete</button>
+      <button class="btn btn-sm btn-danger" onclick="deleteProject(${p.id})">Delete</button>
     </div>
   </div>`;
 
@@ -2149,7 +2165,7 @@ function showProjectContextMenu(e, projectId, fromButton) {
   const keyboard = fromButton && e.detail === 0;
   if (!keyboard && (isTouchDevice || window.innerWidth <= 480)) {
     closeContextMenu();
-    showProjectBottomSheet(projectId);
+    showProjectBottomSheet(projectId, fromButton ? e.currentTarget.id : undefined);
     return;
   }
   const card = e.currentTarget.closest('.summary-card');
@@ -2166,9 +2182,9 @@ function showProjectContextMenu(e, projectId, fromButton) {
   menu.innerHTML = `
     <button onclick="navigateToProject(${projectId})">Open</button>
     <button onclick="duplicateProject(${projectId})">Duplicate</button>
-    <button onclick="closeContextMenu();openProjectModal(${projectId})">Edit</button>
+    <button onclick="closeContextMenu();openProjectModal(${projectId}, '${trigger.id}')">Edit</button>
     <button onclick="toggleArchive(${projectId})">${archiveLabel}</button>
-    <button class="danger" onclick="closeContextMenu(true);deleteProject(${projectId},event)">Delete</button>
+    <button class="danger" onclick="closeContextMenu();deleteProject(${projectId}, '${trigger.id}')">Delete</button>
     ${projectCategoryPicker(p)}`;
   // Keep the popup beside its card in tab order.
   card.after(menu);
@@ -2220,18 +2236,26 @@ function projectCategoryPicker(project) {
 async function changeProjectCategory(projectId, categoryId) {
   closeContextMenu(true);
   hideBottomSheet();
+  let updated;
   try {
-    const updated = await PATCH(`/api/projects/${projectId}/category`, { category_id: categoryId });
-    if (updated) await reloadProjects();
+    updated = await PATCH(`/api/projects/${projectId}/category`, { category_id: categoryId });
   } catch (e) {
     await showAlert({ title: 'Could not update project category', message: e.message });
+    return;
   }
+  if (updated) await reloadProjects();
 }
 
 async function toggleArchive(id) {
   closeContextMenu(true);
-  await PATCH(`/api/projects/${id}/archive`);
-  await reloadProjects();
+  let updated;
+  try {
+    updated = await PATCH(`/api/projects/${id}/archive`);
+  } catch (e) {
+    await showAlert({ title: 'Could not update project archive status', message: e.message });
+    return;
+  }
+  if (updated) await reloadProjects();
 }
 
 async function toggleCustomFlag(projectId) {
@@ -2578,7 +2602,7 @@ function updateTargetMarginHint() {
 /* ================================================================== */
 /*  Project actions                                                    */
 /* ================================================================== */
-function openProjectModal(id = null) {
+function openProjectModal(id = null, returnFocusId) {
   editingProjectId = id;
   const p = id ? findProject(id) : null;
   document.getElementById('project-modal-title').textContent = p ? 'Edit Project' : 'New Project';
@@ -2605,7 +2629,7 @@ function openProjectModal(id = null) {
   updateTargetMarginHint();
   // Seed the tags widget with the project's existing tags (if any).
   tagsWidget.set(parseTagsString(p?.tags || ''));
-  openModal('project-modal');
+  openModal('project-modal', returnFocusId);
   document.getElementById('proj-name').focus();
 }
 
@@ -2674,9 +2698,12 @@ document.getElementById('btn-save-project').addEventListener('click', async () =
   }
 });
 
-async function deleteProject(id, e) {
+async function deleteProject(id, returnFocusId) {
   // Centered dialog — inline popover isn't reliable from context menus.
-  if (!await showConfirm({ title: 'Delete project?', message: 'This will remove the project and all its plates. This cannot be undone.', okText: 'Delete' })) return;
+  if (!await showConfirm({ title: 'Delete project?', message: 'This will remove the project and all its plates. This cannot be undone.', okText: 'Delete' })) {
+    if (returnFocusId) document.getElementById(returnFocusId)?.focus({ preventScroll: true });
+    return;
+  }
   // Remove from UI immediately
   projects = projects.filter(p => p.id !== id);
   if (detachedProject && detachedProject.id === id) detachedProject = null;
@@ -4498,7 +4525,7 @@ function attachLongPress() {
   });
 }
 
-function showProjectBottomSheet(projectId) {
+function showProjectBottomSheet(projectId, returnFocusId = '') {
   const p = findProject(projectId);
   if (!p) return;
   const archiveLabel = p.archived ? 'Unarchive' : 'Archive';
@@ -4506,9 +4533,9 @@ function showProjectBottomSheet(projectId) {
     <div class="bottom-sheet-header">${esc(p.name)}</div>
     <button class="bottom-sheet-item" onclick="hideBottomSheet();navigateToProject(${projectId})">Open</button>
     <button class="bottom-sheet-item" onclick="hideBottomSheet();duplicateProject(${projectId})">Duplicate</button>
-    <button class="bottom-sheet-item" onclick="hideBottomSheet();openProjectModal(${projectId})">Edit</button>
+    <button class="bottom-sheet-item" onclick="hideBottomSheet();openProjectModal(${projectId}, '${returnFocusId}')">Edit</button>
     <button class="bottom-sheet-item" onclick="hideBottomSheet();toggleArchive(${projectId})">${archiveLabel}</button>
-    <button class="bottom-sheet-item danger" onclick="hideBottomSheet();deleteProject(${projectId},event)">Delete</button>
+    <button class="bottom-sheet-item danger" onclick="hideBottomSheet();deleteProject(${projectId}, '${returnFocusId}')">Delete</button>
     ${projectCategoryPicker(p)}
   `);
 }
