@@ -219,7 +219,7 @@ document.addEventListener('click', e => {
   if (overlay && e.target === overlay) closeModal(overlay.id);
 });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') document.querySelectorAll('.modal-overlay.open').forEach(m => closeModal(m.id));
+  if (e.key === 'Escape') document.querySelectorAll('.modal-overlay.open:not(#dialog-modal)').forEach(m => closeModal(m.id));
 });
 
 /* ================================================================== */
@@ -228,7 +228,7 @@ document.addEventListener('keydown', e => {
 //
 // Reuse the single #dialog-modal shell in index.html. The three helpers
 // inject title/message/buttons/input and resolve on OK / Cancel / Esc /
-// overlay-click (alert-only).  Replaces native alert() / confirm() /
+// overlay-click. Replaces native alert() / confirm() /
 // prompt() so the page doesn't break PWA/mobile flows.
 
 function _dialogEls() {
@@ -301,9 +301,8 @@ function _runDialog({ variant, title, message, okText, cancelText, label, placeh
     }
     function onOverlay(ev) {
       if (ev.target !== e.overlay) return;
-      // Alert-only: overlay click dismisses. Confirm/prompt require an
-      // explicit button press so an accidental click doesn't lose data.
-      if (variant === 'alert') { ev.stopPropagation(); resolveWith(); }
+      ev.stopPropagation();
+      onCancel();
     }
     function onKey(ev) {
       if (ev.key === 'Escape') { ev.stopPropagation(); onCancel(); }
@@ -380,6 +379,15 @@ async function loadAll() {
 }
 
 let projectReloadVersion = 0;
+let projectErrorTimeout;
+
+function showProjectError(title, message) {
+  const notice = document.getElementById('project-error-notice');
+  clearTimeout(projectErrorTimeout);
+  notice.textContent = `${title}\n${message}`;
+  projectErrorTimeout = setTimeout(() => { notice.textContent = ''; }, 8000);
+}
+
 async function reloadProjects() {
   const version = ++projectReloadVersion;
   const [rows, categories] = await Promise.allSettled([
@@ -393,7 +401,7 @@ async function reloadProjects() {
   const errors = [];
   if (rows.status === 'rejected') errors.push(`Projects: ${rows.reason.message}`);
   if (categories.status === 'rejected') errors.push(`Project categories: ${categories.reason.message}`);
-  if (errors.length) await showAlert({ title: 'Could not refresh project grid', message: errors.join('\n') });
+  if (errors.length) showProjectError('Could not refresh project grid', errors.join('\n'));
 }
 
 function mergeProjectCategories(categories) {
@@ -2240,7 +2248,7 @@ async function changeProjectCategory(projectId, categoryId) {
   try {
     updated = await PATCH(`/api/projects/${projectId}/category`, { category_id: categoryId });
   } catch (e) {
-    await showAlert({ title: 'Could not update project category', message: e.message });
+    showProjectError('Could not update project category', e.message);
     return;
   }
   if (updated) await reloadProjects();
@@ -2252,7 +2260,7 @@ async function toggleArchive(id) {
   try {
     updated = await PATCH(`/api/projects/${id}/archive`);
   } catch (e) {
-    await showAlert({ title: 'Could not update project archive status', message: e.message });
+    showProjectError('Could not update project archive status', e.message);
     return;
   }
   if (updated) await reloadProjects();
@@ -3510,7 +3518,7 @@ async function addProjectCategory(event) {
     if (currentView === 'list') render();
     if (activeSettingsTab === 'categories') renderSettingsTab('categories');
   } catch (e) {
-    await showAlert({ title: 'Category not added', message: e.message });
+    showProjectError('Category not added', e.message);
   } finally {
     submit.disabled = false;
   }
