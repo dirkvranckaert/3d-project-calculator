@@ -116,3 +116,57 @@ test('category moves persist, reject unknown targets and preserve archive, copy 
   expect(backup.body.project_categories).toContainEqual(custom);
   expect(backup.body.projects).toContainEqual(expect.objectContaining({ id: project.id, active_category_id: 3, archived: 0 }));
 });
+
+test('renaming preserves category order, project membership, archive restore and creation defaults', async () => {
+  const { body: custom } = await api.post('/api/project-categories').send({ name: 'Production Queue' }).expect(201);
+  const { body: project } = await api.post('/api/projects').send({ name: 'Fixture for Rename' }).expect(201);
+  const url = `/api/projects/${project.id}`;
+  await api.patch(`${url}/category`).send({ category_id: custom.id }).expect(200);
+  await api.patch(`${url}/archive`).expect(200, { ok: true, archived: true });
+  await api.patch('/api/projects/2/category').send({ category_id: 2 }).expect(200);
+  const { body: before } = await api.get('/api/project-categories').expect(200);
+  const names = { 1: 'In Production', 2: 'Retired', 3: 'Enquiries', [custom.id]: 'Queue' };
+  const expected = before.map(category => ({ ...category, name: names[category.id] ?? category.name }));
+
+  for (const [id, name] of Object.entries(names)) {
+    await api.patch(`/api/project-categories/${id}`).send({ name }).expect(200, { id: Number(id), name });
+  }
+  await api.get('/api/project-categories').expect(200, expected);
+  const backup = await api.get('/api/export').expect(200);
+  expect(backup.body.project_categories).toEqual(expected);
+  expect(backup.body.projects).toContainEqual(expect.objectContaining({ id: project.id, active_category_id: custom.id, archived: 1 }));
+  expect((await api.get(url).expect(200)).body.category_id).toBe(2);
+  await api.patch(`${url}/archive`).expect(200, { ok: true, archived: false });
+  expect((await api.get(url).expect(200)).body.category_id).toBe(custom.id);
+  await api.patch('/api/projects/2/archive').expect(200, { ok: true, archived: false });
+  expect((await api.get('/api/projects/2').expect(200)).body.category_id).toBe(1);
+
+  const created = await api.post('/api/projects').send({ name: 'New Fixture' }).expect(201);
+  const copy = await api.post(`${url}/duplicate`).expect(201);
+  expect([created.body, copy.body]).toEqual([
+    expect.objectContaining({ category_id: 1, archived: 0 }),
+    expect.objectContaining({ category_id: 1, archived: 0 }),
+  ]);
+  const { body: reused } = await api.post('/api/project-categories').send({ name: 'Default' }).expect(201);
+  expect(reused.id).not.toBe(1);
+});
+
+test('rename requires auth, validates names and accepts exact, normalized and case-only self-renames', async () => {
+  const { body: category } = await api.post('/api/project-categories').send({ name: 'Résumé' }).expect(201);
+  await api.post('/api/project-categories').send({ name: 'Planning Café' }).expect(201);
+  const url = `/api/project-categories/${category.id}`;
+  await request(server).patch(url).send({ name: 'Unauthorized Rename' }).expect(401);
+  for (const id of ['999', '1e0', '0', '1.2']) {
+    await api.patch(`/api/project-categories/${id}`).send({ name: 'Missing category' }).expect(404);
+  }
+  for (const name of ['', '   ', 3, 'a\nb', 'x'.repeat(61)]) {
+    await api.patch(url).send({ name }).expect(400);
+  }
+  for (const name of [' ALL ', ' PLANNING CAFE\u0301 ']) {
+    await api.patch(url).send({ name }).expect(409, { error: 'That category name is already in use.' });
+  }
+  expect((await api.get('/api/project-categories').expect(200)).body).toContainEqual(category);
+  await api.patch(url).send({ name: 'Résumé' }).expect(200, category);
+  await api.patch(url).send({ name: '  RE\u0301SUME\u0301  ' }).expect(200, { id: category.id, name: 'RÉSUMÉ' });
+  await api.post('/api/project-categories').send({ name: 'résumé' }).expect(409);
+});

@@ -9,7 +9,7 @@ scripts:
     code: |-
       pm.test('HTTP 200', () => pm.response.to.have.status(200));
       const categories = pm.response.json();
-      pm.test('Built-ins lead and the created category is last', () => {
-        pm.expect(categories.slice(0, 3).map(category => category.name)).to.eql(['Default', 'Archived', 'Customer Request']);
+      pm.test('Seeded IDs lead and the created category is last', () => {
+        pm.expect(categories.slice(0, 3).map(category => category.id)).to.eql([1, 2, 3]);
         pm.expect(categories[categories.length - 1].id).to.eql(Number(pm.collectionVariables.get('category_id')));
       });

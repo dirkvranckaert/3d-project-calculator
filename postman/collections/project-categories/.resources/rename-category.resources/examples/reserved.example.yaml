@@ -1,0 +1,21 @@
+$kind: http-example
+name: 409 Conflict
+request:
+  method: PATCH
+  url: '{{base_url}}/api/project-categories/4'
+  headers:
+    - key: Content-Type
+      value: application/json
+  body:
+    type: json
+    content: '{"name":" aLL "}'
+response:
+  statusCode: 409
+  statusText: Conflict
+  headers:
+    - key: Content-Type
+      value: application/json
+  body:
+    type: json
+    content: '{"error":"That category name is already in use."}'
+order: 2000

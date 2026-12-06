@@ -379,6 +379,7 @@ async function loadAll() {
 }
 
 let projectReloadVersion = 0;
+let categoryRenameVersion = 0;
 let projectErrorTimeout;
 
 function showProjectError(title, message) {
@@ -390,12 +391,13 @@ function showProjectError(title, message) {
 
 async function reloadProjects() {
   const version = ++projectReloadVersion;
+  const renameVersion = categoryRenameVersion;
   const [rows, categories] = await Promise.allSettled([
     GET('/api/projects?lite=1&archived=1'), GET('/api/project-categories'),
   ]);
   if (version !== projectReloadVersion) return;
   if (rows.value) projects = rows.value;
-  if (categories.value) mergeProjectCategories(categories.value);
+  if (categories.value && renameVersion === categoryRenameVersion) mergeProjectCategories(categories.value);
   if (rows.value || categories.value) render();
 
   const errors = [];
@@ -405,7 +407,7 @@ async function reloadProjects() {
 }
 
 function mergeProjectCategories(categories) {
-  // Categories are append-only. Keep local additions made during a grid refresh.
+  // Keep local additions made during a grid refresh.
   const byId = new Map([...projectCategories, ...categories].map(category => [category.id, category]));
   projectCategories = [...byId.values()].sort((a, b) => a.id - b.id);
 }
@@ -3497,12 +3499,54 @@ function renderSettingsTab(tab) {
 }
 
 function renderProjectCategorySettings() {
-  return `${projectCategories.map(({ name }) => `<div class="settings-list-item">${esc(name)}</div>`).join('')}
+  return `${projectCategories.map(({ id, name }) => `<div class="settings-list-item">
+      <div class="name">${esc(name)}</div>
+      <button type="button" class="btn btn-sm" id="rename-category-${id}"
+        aria-label="Rename ${escAttr(name)}" onclick="editProjectCategory(${id})">Rename</button>
+    </div>`).join('')}
     <form class="settings-row project-category-form" onsubmit="addProjectCategory(event)">
       <label for="project-category-name">New category</label>
       <input type="text" id="project-category-name" name="name" required>
       <button type="submit" class="btn btn-primary">Add Category</button>
     </form>`;
+}
+
+function editProjectCategory(id) {
+  const category = projectCategories.find(category => category.id === id);
+  const body = document.getElementById('edit-dialog-body');
+  const save = document.getElementById('btn-edit-dialog-save');
+  document.getElementById('edit-dialog-title').textContent = 'Rename Category';
+  body.innerHTML = `<label for="edit-category-name">Category name</label>
+    <input type="text" id="edit-category-name" aria-describedby="edit-category-error">
+    <div id="edit-category-error" class="dialog-input-error" role="alert" hidden></div>`;
+  const input = body.querySelector('input');
+  const error = body.querySelector('[role="alert"]');
+  input.value = category.name;
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing) save.click();
+  });
+  save.onclick = async () => {
+    if (input.readOnly) return;
+    input.readOnly = true;
+    error.hidden = true;
+    try {
+      const updated = await PATCH(`/api/project-categories/${id}`, { name: input.value });
+      if (!updated) return;
+      categoryRenameVersion++;
+      mergeProjectCategories([updated]);
+      if (currentView === 'list') render();
+      if (activeSettingsTab === 'categories') renderSettingsTab('categories');
+      if (input.isConnected && input.closest('.modal-overlay').classList.contains('open')) closeModal('edit-dialog');
+    } catch (e) {
+      error.textContent = e.message;
+      error.hidden = false;
+    } finally {
+      input.readOnly = false;
+    }
+  };
+  openModal('edit-dialog', `rename-category-${id}`);
+  input.focus();
+  input.select();
 }
 
 async function addProjectCategory(event) {

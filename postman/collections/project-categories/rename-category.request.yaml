@@ -1,0 +1,23 @@
+$kind: http-request
+name: rename category
+order: 8000
+url: '{{base_url}}/api/project-categories/{{category_id}}'
+method: PATCH
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"name":" {{category_name}} Renamed "}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('HTTP 200', () => pm.response.to.have.status(200));
+      pm.test('Rename keeps ID and returns the normalized name', () => {
+        pm.expect(pm.response.json()).to.eql({
+          id: Number(pm.collectionVariables.get('category_id')),
+          name: pm.collectionVariables.get('category_name') + ' Renamed',
+        });
+      });
+examples: ./.resources/rename-category.resources/examples/

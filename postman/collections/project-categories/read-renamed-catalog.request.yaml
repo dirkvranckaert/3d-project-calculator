@@ -1,0 +1,17 @@
+$kind: http-request
+name: read renamed catalog
+order: 10000
+url: '{{base_url}}/api/project-categories'
+method: GET
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('HTTP 200', () => pm.response.to.have.status(200));
+      pm.test('The saved name remains at the same position after a rejected rename', () => {
+        const categories = pm.response.json();
+        pm.expect(categories[categories.length - 1]).to.eql({
+          id: Number(pm.collectionVariables.get('category_id')),
+          name: pm.collectionVariables.get('category_name') + ' Renamed',
+        });
+      });

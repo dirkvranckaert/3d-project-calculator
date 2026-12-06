@@ -168,12 +168,14 @@ Packaging, hardware, shipping items:
 
 ### Project categories
 
-- Category routes require the same authentication as the project list. `GET /api/project-categories` returns `[{ id, name }]` in tab order. Default, Archived and Customer Request have IDs 1, 2 and 3. All is a grid filter.
-- `POST /api/project-categories` takes `{ "name": "Prototypes" }` and returns the created category with status 201. Names are trimmed and normalized to Unicode NFC. Empty names, names longer than 60 characters and names containing control characters return 400. Case-insensitive duplicates and the reserved name All return 409.
+- Category routes require the same authentication as the project list. `GET /api/project-categories` returns `[{ id, name }]` in tab order. IDs 1, 2 and 3 are seeded as Default, Archived and Customer Request. Display names can change. All is a grid filter.
+- `POST /api/project-categories` takes `{ "name": "Prototypes" }` and returns `{ id, name }` with status 201.
+- `PATCH /api/project-categories/:id` takes the same body and returns the updated `{ id, name }` with status 200. Malformed or unknown IDs return 404. Any stored category can be renamed in System Settings → Project Categories. Rename preserves ID, tab order, membership and archive/restore behavior. Renaming to the current name, including a case-only change, succeeds.
+- Both writes trim names and normalize them to Unicode NFC. Empty names, names longer than 60 characters and names containing control characters after trimming return 400. Case-insensitive collisions with another category and the reserved name All return 409. Former names become available after a rename.
 - `PATCH /api/projects/:id/category` takes an integer `category_id` and returns `{ ok, category_id, archived }`. Missing or unknown category IDs return 400. A missing project returns 404.
-- Full and lite project responses expose the effective `category_id`. New projects and copies start in Default. Importing 3MF plates keeps the destination project's category.
-- Archived projects remain excluded from `GET /api/projects` unless `archived=1` is set, and remain accessible by ID. Moving to Archived preserves the prior active category for the legacy Archive/Unarchive toggle. Selecting an active category directly restores the project into that category.
-- The JSON backup includes `project_categories` alongside stored project rows. The stored `active_category_id` is null for Default and retains the restore destination while archived.
+- Full and lite project responses expose the effective `category_id`. New projects and copies start in category 1, regardless of its display name. Importing 3MF plates keeps the destination project's category.
+- Archived projects remain excluded from `GET /api/projects` unless `archived=1` is set, and remain accessible by ID. Moving to category 2 preserves the prior active category for the legacy Archive/Unarchive toggle. Selecting an active category directly restores the project into that category.
+- The JSON backup includes `project_categories` alongside stored project rows. The stored `active_category_id` is null for category 1 and retains the restore destination while archived.
 
 Run the [Postman smoke collection](postman/collections/project-categories) against a disposable local database. Use CLI environment overrides for `base_url`, `calc_admin_user` and `calc_admin_pass`. The collection creates a fictional category and project.
 
