@@ -1,0 +1,19 @@
+$kind: http-request
+name: create category
+order: 2000
+url: '{{base_url}}/api/project-categories'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"name":" {{category_name}} "}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('HTTP 201', () => pm.response.to.have.status(201));
+      const category = pm.response.json();
+      pm.test('Name is trimmed', () => pm.expect(category.name).to.eql(pm.collectionVariables.get('category_name')));
+      pm.collectionVariables.set('category_id', category.id);

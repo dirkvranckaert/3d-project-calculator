@@ -1,0 +1,5 @@
+$kind: collection
+name: Project categories
+description: Smoke test that creates fictional records in a disposable local Project Calculator database.
+variables:
+  base_url: 'http://127.0.0.1:3003'

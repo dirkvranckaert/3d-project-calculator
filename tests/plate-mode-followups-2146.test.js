@@ -348,13 +348,13 @@ describe('items_per_set / items_per_plate validation', () => {
     const tp = (await api('post', `/api/projects/${p.id}/test-prints`, { description: 'Fit test' })).body;
     const tpId = (tp.test_prints?.[0] || tp).id;
     const tpPlate = db.prepare("INSERT INTO project_plates (project_id, name, is_test_print, test_print_id, sort_order, source_plate_index, source_file_id, charge_share_only) VALUES (?, 'tp', 1, ?, 9, 1, 'tp.3mf', 0)").run(p.id, tpId).lastInsertRowid;
-    db.prepare("UPDATE projects SET plate_mode='batch', margin_locked=1, locked_margin_pct=33, design_invoiced_separately=1, is_custom=1, design_notes='dn', notes='pn', tags='a,b', customer_name='Fictional Cust', actual_sales_price=1234, archived=1 WHERE id=?").run(p.id);
+    db.prepare("UPDATE projects SET plate_mode='batch', margin_locked=1, locked_margin_pct=33, design_invoiced_separately=1, is_custom=1, design_notes='dn', notes='pn', tags='a,b', customer_name='Fictional Cust', actual_sales_price=1234, archived=1, active_category_id=3 WHERE id=?").run(p.id);
     const srcProj = db.prepare('SELECT * FROM projects WHERE id=?').get(p.id);
     const r = await api('post', `/api/projects/${p.id}/duplicate`);
     expect(r.status).toBe(201);
     const copyProj = db.prepare('SELECT * FROM projects WHERE id=?').get(r.body.id);
-    expectCopyEquals(copyProj, srcProj, projCols(), ['id', 'name', 'actual_sales_price', 'archived', 'created_at', 'updated_at'],
-      { name: 'Rich (copy)', actual_sales_price: null, archived: 0 });
+    expectCopyEquals(copyProj, srcProj, projCols(), ['id', 'name', 'actual_sales_price', 'archived', 'active_category_id', 'created_at', 'updated_at'],
+      { name: 'Rich (copy)', actual_sales_price: null, archived: 0, active_category_id: null });
     expect(copyProj.plate_mode).toBe('batch');
     const srcPlates = db.prepare('SELECT * FROM project_plates WHERE project_id=? ORDER BY sort_order, id').all(p.id);
     const copyPlates = db.prepare('SELECT * FROM project_plates WHERE project_id=? ORDER BY sort_order, id').all(r.body.id);
@@ -372,7 +372,7 @@ describe('items_per_set / items_per_plate validation', () => {
   test('every table column is copied or named: a new column cannot be dropped silently', () => {
     // If this fails a column was added to projects/project_plates: copy it (plates
     // are automatic) or add it to the project duplicate's documented exclusions.
-    expect(projCols().sort()).toEqual(['id', 'name', 'customer_name', 'items_per_set', 'actual_sales_price', 'tags', 'notes', 'archived', 'created_at', 'updated_at', 'is_custom', 'design_notes', 'margin_locked', 'target_margin_pct', 'locked_margin_pct', 'locked_margin_basis', 'design_invoiced_separately', 'plate_mode'].sort());
+    expect(projCols().sort()).toEqual(['id', 'name', 'customer_name', 'items_per_set', 'actual_sales_price', 'tags', 'notes', 'archived', 'active_category_id', 'created_at', 'updated_at', 'is_custom', 'design_notes', 'margin_locked', 'target_margin_pct', 'locked_margin_pct', 'locked_margin_basis', 'design_invoiced_separately', 'plate_mode'].sort());
   });
 
   /* -------- omitted run counts keep the stored value (#2146 round 3) -------- */

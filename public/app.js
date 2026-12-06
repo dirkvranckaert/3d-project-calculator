@@ -4,6 +4,7 @@
 /*  State                                                              */
 /* ================================================================== */
 let projects = [];
+let projectCategories = [];
 let printers = [];
 let materials = [];
 let extraCostItems = [];
@@ -12,16 +13,14 @@ let editingProjectId = null;
 let editingPlateId = null;
 let editingPlateProjectId = null;
 let searchQuery = '';
-let showArchived = false;
-let archivedCountCache = 0;
+let projectCategoryFilter = 0; // 0 is All, a grid filter.
 let currentView = 'list'; // 'list' or 'detail'
 let currentProjectId = null;
 // Project whose "How these numbers are built" block the user expanded; the block is
 // collapsed by default and re-renders rebuild the DOM, so this keeps it open meanwhile.
 let calcExplainOpenId = null;
 let currentDetailTab = 'print'; // 'print' | 'design'
-// Project fetched by id but absent from `projects` (e.g. an archived project on a
-// direct load / refresh). Kept out of `projects` so the list stays API-filtered.
+// Project fetched by id but absent from the last list response.
 let detachedProject = null;
 
 // Verify Batch modal state
@@ -199,9 +198,17 @@ function applyTheme(mode) {
 /* ================================================================== */
 /*  Modal helpers                                                      */
 /* ================================================================== */
-function openModal(id) { document.getElementById(id).classList.add('open'); }
+function openModal(id, returnFocusId) {
+  const modal = document.getElementById(id);
+  if (returnFocusId) modal.dataset.returnFocusId = returnFocusId;
+  modal.classList.add('open');
+}
 function closeModal(id) {
-  document.getElementById(id).classList.remove('open');
+  const modal = document.getElementById(id);
+  modal.classList.remove('open');
+  const { returnFocusId } = modal.dataset;
+  delete modal.dataset.returnFocusId;
+  if (returnFocusId) document.getElementById(returnFocusId)?.focus({ preventScroll: true });
   // Abort any in-flight map/parse requests when edit-dialog is closed
   if (id === 'edit-dialog' && mapAbortController) { mapAbortController.abort(); mapAbortController = null; }
 }
@@ -212,7 +219,7 @@ document.addEventListener('click', e => {
   if (overlay && e.target === overlay) closeModal(overlay.id);
 });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') document.querySelectorAll('.modal-overlay.open').forEach(m => closeModal(m.id));
+  if (e.key === 'Escape') document.querySelectorAll('.modal-overlay.open:not(#dialog-modal)').forEach(m => closeModal(m.id));
 });
 
 /* ================================================================== */
@@ -221,7 +228,7 @@ document.addEventListener('keydown', e => {
 //
 // Reuse the single #dialog-modal shell in index.html. The three helpers
 // inject title/message/buttons/input and resolve on OK / Cancel / Esc /
-// overlay-click (alert-only).  Replaces native alert() / confirm() /
+// overlay-click. Replaces native alert() / confirm() /
 // prompt() so the page doesn't break PWA/mobile flows.
 
 function _dialogEls() {
@@ -294,9 +301,8 @@ function _runDialog({ variant, title, message, okText, cancelText, label, placeh
     }
     function onOverlay(ev) {
       if (ev.target !== e.overlay) return;
-      // Alert-only: overlay click dismisses. Confirm/prompt require an
-      // explicit button press so an accidental click doesn't lose data.
-      if (variant === 'alert') { ev.stopPropagation(); resolveWith(); }
+      ev.stopPropagation();
+      onCancel();
     }
     function onKey(ev) {
       if (ev.key === 'Escape') { ev.stopPropagation(); onCancel(); }
@@ -353,10 +359,9 @@ let filamentAvailable = false;
 let filamentPublicUrl = '';
 
 async function loadAll() {
-  const projUrl = '/api/projects?lite=1' + (showArchived ? '&archived=1' : '');
-  [projects, printers, materials, extraCostItems, settings] = await Promise.all([
-    GET(projUrl), GET('/api/printers'), GET('/api/materials'),
-    GET('/api/extra-costs'), GET('/api/settings'),
+  [projects, printers, materials, extraCostItems, settings, projectCategories] = await Promise.all([
+    GET('/api/projects?lite=1&archived=1'), GET('/api/printers'), GET('/api/materials'),
+    GET('/api/extra-costs'), GET('/api/settings'), GET('/api/project-categories'),
   ]);
   // Discover sibling apps
   GET('/api/discover').then(d => {
@@ -370,18 +375,42 @@ async function loadAll() {
     }
   }).catch(() => {});
   applyTheme(settings.theme || 'system');
-  GET('/api/projects/archived-count').then(r => { archivedCountCache = r.count; });
   render();
+}
+
+let projectReloadVersion = 0;
+let projectErrorTimeout;
+
+function showProjectError(title, message) {
+  const notice = document.getElementById('project-error-notice');
+  clearTimeout(projectErrorTimeout);
+  notice.textContent = `${title}\n${message}`;
+  projectErrorTimeout = setTimeout(() => { notice.textContent = ''; }, 8000);
 }
 
 async function reloadProjects() {
-  projects = await GET('/api/projects?lite=1' + (showArchived ? '&archived=1' : ''));
-  GET('/api/projects/archived-count').then(r => { archivedCountCache = r.count; });
-  render();
+  const version = ++projectReloadVersion;
+  const [rows, categories] = await Promise.allSettled([
+    GET('/api/projects?lite=1&archived=1'), GET('/api/project-categories'),
+  ]);
+  if (version !== projectReloadVersion) return;
+  if (rows.value) projects = rows.value;
+  if (categories.value) mergeProjectCategories(categories.value);
+  if (rows.value || categories.value) render();
+
+  const errors = [];
+  if (rows.status === 'rejected') errors.push(`Projects: ${rows.reason.message}`);
+  if (categories.status === 'rejected') errors.push(`Project categories: ${categories.reason.message}`);
+  if (errors.length) showProjectError('Could not refresh project grid', errors.join('\n'));
 }
 
-// Resolve a project by id. Always use this instead of `projects.find(...)`: an
-// archived project opened directly is held in `detachedProject`, outside the list.
+function mergeProjectCategories(categories) {
+  // Categories are append-only. Keep local additions made during a grid refresh.
+  const byId = new Map([...projectCategories, ...categories].map(category => [category.id, category]));
+  projectCategories = [...byId.values()].sort((a, b) => a.id - b.id);
+}
+
+// Resolve a project by id, including direct links absent from the last list.
 // Returns the live object, so in-place mutations reach whichever store holds it.
 function findProject(id) {
   return projects.find(p => p.id === id)
@@ -389,8 +418,7 @@ function findProject(id) {
 }
 
 // Store a freshly fetched full project. If it isn't part of the loaded list it is
-// held aside instead of injected, so the list keeps showing exactly what the API
-// returned for the current archive filter.
+// held aside instead of injected, so the list keeps its membership.
 function storeLoadedProject(full) {
   if (!full) return null; // api() returns null on 401 and redirects to /login
   full._full = true;
@@ -417,6 +445,10 @@ function render() {
   const route = parseRoute();
   const el = document.getElementById('main');
   const newBtn = document.getElementById('btn-new-project');
+  const focused = document.activeElement;
+  const focusedCard = focused.closest('.summary-card') || focused.closest('.context-menu')?.previousElementSibling;
+  const focusedMoreId = focusedCard?.querySelector('.project-more').id;
+  closeContextMenu();
 
   if (route.view === 'detail') {
     currentView = 'detail';
@@ -424,8 +456,7 @@ function render() {
     currentProjectId = route.projectId;
     newBtn.style.display = 'none';
     const p = findProject(route.projectId);
-    // Not in the loaded list (archived projects are filtered out of it), or only
-    // lite data (no full extras/plates) — fetch the full project by id.
+    // Fetch full detail by id when the project is missing or has lite data.
     if (!p || !p._full) {
       el.innerHTML = `<div style="text-align:center;padding:40px;color:var(--text-muted)">Loading...</div>`;
       GET(`/api/projects/${route.projectId}`).then(full => {
@@ -446,7 +477,13 @@ function render() {
     currentView = 'list';
     currentProjectId = null;
     newBtn.style.display = '';
+    const tabScroll = el.querySelector('.project-category-tabs')?.scrollLeft ?? 0;
     el.innerHTML = renderListView();
+    el.querySelector('.project-category-tabs').scrollLeft = tabScroll;
+    if (focusedMoreId) {
+      const focusTarget = document.getElementById(focusedMoreId) || el.querySelector('.project-category-tabs .active');
+      focusTarget?.focus({ preventScroll: true });
+    }
     setTimeout(attachLongPress, 0);
   }
 }
@@ -455,37 +492,45 @@ function render() {
 /*  LIST VIEW — summary cards                                          */
 /* ================================================================== */
 function renderListView() {
-  if (!projects || projects.length === 0) {
-    return `<div class="empty-state">
+  const categories = [{ id: 0, name: 'All' }, ...projectCategories];
+  const tabs = `<nav class="project-category-tabs" aria-label="Project categories">
+    ${categories.map(({ id, name }) => {
+      const active = id === projectCategoryFilter;
+      return `<button type="button" class="tab ${active ? 'active' : ''}" aria-pressed="${active}"
+        onclick="filterProjectCategory(${id})">${esc(name)}</button>`;
+    }).join('')}
+  </nav>`;
+  const searchBar = `<div class="search-bar">
+    <div class="search-bar-row">
+      <input type="text" id="search-input" placeholder="Search projects..." value="${escAttr(searchQuery)}" oninput="onSearch(this.value)">
+    </div>
+  </div>`;
+
+  if (projects.length === 0) {
+    return searchBar + tabs + `<div class="empty-state">
       <h2>No projects yet</h2>
       <p>Create your first 3D printing project to start calculating costs and pricing.</p>
       <button class="btn btn-primary" onclick="openProjectModal()">+ New Project</button>
     </div>`;
   }
 
-  let filtered = projects;
-  if (searchQuery) {
-    const q = searchQuery.toLowerCase();
-    filtered = projects.filter(p =>
-      (p.name || '').toLowerCase().includes(q) ||
-      (p.customer_name || '').toLowerCase().includes(q) ||
-      (p.tags || '').toLowerCase().includes(q)
-    );
-  }
-
-  const archiveToggle = `<label class="archive-toggle"><input type="checkbox" ${showArchived ? 'checked' : ''} onchange="toggleShowArchived(this.checked)"> Show archived${archivedCountCache > 0 ? ` (${archivedCountCache})` : ''}</label>`;
-  const searchBar = `<div class="search-bar">
-    <div class="search-bar-row">
-      <input type="text" id="search-input" placeholder="Search projects..." value="${esc(searchQuery)}" oninput="onSearch(this.value)">
-      ${archiveToggle}
-    </div>
-  </div>`;
-
+  const q = searchQuery.toLowerCase();
+  const filtered = projects.filter(p =>
+    (!projectCategoryFilter || p.category_id === projectCategoryFilter) &&
+    [p.name, p.customer_name, p.tags].some(value => (value || '').toLowerCase().includes(q))
+  );
   if (filtered.length === 0) {
-    return searchBar + `<div class="empty-state"><p>No projects match "${esc(searchQuery)}"</p></div>`;
+    const message = searchQuery ? `No projects match "${esc(searchQuery)}"` : 'No projects in this category.';
+    return searchBar + tabs + `<div class="empty-state"><p>${message}</p></div>`;
   }
 
-  return searchBar + `<div class="project-grid">${filtered.map(p => renderSummaryCard(p)).join('')}</div>`;
+  return searchBar + tabs + `<div class="project-grid">${filtered.map(p => renderSummaryCard(p)).join('')}</div>`;
+}
+
+function filterProjectCategory(id) {
+  projectCategoryFilter = id;
+  render();
+  document.querySelector('.project-category-tabs .active')?.focus();
 }
 
 function onSearch(q) {
@@ -527,7 +572,8 @@ function renderSummaryCard(p) {
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
         ${hasPlates ? `<span class="project-price-badge ${indicator || 'green'}">${fmt(displayPrice)}</span>` : `<span class="project-price-badge" style="opacity:.4">No plates</span>`}
-        <button class="btn-icon mobile-only" title="More" onclick="event.stopPropagation();showProjectContextMenu(event,${p.id},true)">
+        <button type="button" class="btn-icon project-more" id="project-more-${p.id}" title="More"
+          aria-label="More actions for ${escAttr(p.name)}" aria-expanded="false" onclick="showProjectContextMenu(event,${p.id},true)">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>
         </button>
       </div>
@@ -574,7 +620,7 @@ function renderDetailView(p) {
         ${p.is_custom ? 'Include setup & design work ✓' : 'Include setup & design work'}
       </button>
       <button class="btn btn-sm" onclick="openProjectModal(${p.id})">Edit</button>
-      <button class="btn btn-sm btn-danger" onclick="deleteProject(${p.id},event)">Delete</button>
+      <button class="btn btn-sm btn-danger" onclick="deleteProject(${p.id})">Delete</button>
     </div>
   </div>`;
 
@@ -2124,42 +2170,100 @@ async function saveDesignNotes(projectId, value) {
 function showProjectContextMenu(e, projectId, fromButton) {
   e.preventDefault();
   e.stopPropagation();
-  if (isTouchDevice || window.innerWidth <= 480) {
-    showProjectBottomSheet(projectId);
+  const keyboard = fromButton && e.detail === 0;
+  if (!keyboard && (isTouchDevice || window.innerWidth <= 480)) {
+    closeContextMenu();
+    showProjectBottomSheet(projectId, fromButton ? e.currentTarget.id : undefined);
     return;
   }
-  closeContextMenu();
+  const card = e.currentTarget.closest('.summary-card');
+  const trigger = card.querySelector('.project-more');
+  const wasOpen = trigger.getAttribute('aria-expanded') === 'true';
+  closeContextMenu(fromButton && wasOpen);
+  if (fromButton && wasOpen) return;
+  const p = findProject(projectId);
+  if (!p) return;
   const menu = document.createElement('div');
   menu.className = 'context-menu';
   menu.id = 'context-menu';
-  const p = findProject(projectId);
-  const archiveLabel = p?.archived ? 'Unarchive' : 'Archive';
+  const archiveLabel = p.archived ? 'Unarchive' : 'Archive';
   menu.innerHTML = `
     <button onclick="navigateToProject(${projectId})">Open</button>
     <button onclick="duplicateProject(${projectId})">Duplicate</button>
-    <button onclick="openProjectModal(${projectId})">Edit</button>
+    <button onclick="closeContextMenu();openProjectModal(${projectId}, '${trigger.id}')">Edit</button>
     <button onclick="toggleArchive(${projectId})">${archiveLabel}</button>
-    <button class="danger" onclick="deleteProject(${projectId},event)">Delete</button>`;
-  document.body.appendChild(menu);
-  // Position
-  const x = fromButton ? e.currentTarget.getBoundingClientRect().right : e.clientX;
-  const y = fromButton ? e.currentTarget.getBoundingClientRect().bottom : e.clientY;
-  menu.style.left = Math.min(x, window.innerWidth - menu.offsetWidth - 8) + 'px';
-  menu.style.top = Math.min(y, window.innerHeight - menu.offsetHeight - 8) + 'px';
-  setTimeout(() => document.addEventListener('click', closeContextMenu, { once: true }), 10);
+    <button class="danger" onclick="closeContextMenu();deleteProject(${projectId}, '${trigger.id}')">Delete</button>
+    ${projectCategoryPicker(p)}`;
+  // Keep the popup beside its card in tab order.
+  card.after(menu);
+  trigger.setAttribute('aria-expanded', 'true');
+  const rect = trigger.getBoundingClientRect();
+  const x = fromButton ? rect.right : e.clientX;
+  const y = fromButton ? rect.bottom : e.clientY;
+  menu.style.left = Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+  menu.querySelector('button').focus({ preventScroll: true });
 }
 
-function closeContextMenu() {
-  const m = document.getElementById('context-menu');
-  if (m) m.remove();
+function closeContextMenu(restoreFocus = false) {
+  const menu = document.getElementById('context-menu');
+  if (!menu) return;
+  const trigger = menu.previousElementSibling.querySelector('.project-more');
+  menu.remove();
+  trigger.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) trigger.focus({ preventScroll: true });
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !e.defaultPrevented && document.getElementById('context-menu')) {
+    e.preventDefault();
+    closeContextMenu(true);
+  }
+});
+
+for (const event of ['click', 'focusin']) {
+  document.addEventListener(event, e => {
+    const menu = document.getElementById('context-menu');
+    if (menu && !menu.contains(e.target) && !menu.previousElementSibling.contains(e.target)) {
+      closeContextMenu();
+    }
+  });
 }
 
 function navigateToProject(id) { closeContextMenu(); navigate(`#/project/${id}`); }
 
+function projectCategoryPicker(project) {
+  return `<label class="project-category-picker" onclick="event.stopPropagation()">Category
+    <select aria-label="Category" onchange="changeProjectCategory(${project.id}, Number(this.value))">
+      ${projectCategories.map(({ id, name }) =>
+        `<option value="${id}" ${id === project.category_id ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+    </select>
+  </label>`;
+}
+
+async function changeProjectCategory(projectId, categoryId) {
+  closeContextMenu(true);
+  hideBottomSheet();
+  let updated;
+  try {
+    updated = await PATCH(`/api/projects/${projectId}/category`, { category_id: categoryId });
+  } catch (e) {
+    showProjectError('Could not update project category', e.message);
+    return;
+  }
+  if (updated) await reloadProjects();
+}
+
 async function toggleArchive(id) {
-  closeContextMenu();
-  await PATCH(`/api/projects/${id}/archive`);
-  await reloadProjects();
+  closeContextMenu(true);
+  let updated;
+  try {
+    updated = await PATCH(`/api/projects/${id}/archive`);
+  } catch (e) {
+    showProjectError('Could not update project archive status', e.message);
+    return;
+  }
+  if (updated) await reloadProjects();
 }
 
 async function toggleCustomFlag(projectId) {
@@ -2182,11 +2286,6 @@ function switchDetailTab(tab, projectId) {
     .forEach(btn => btn.classList.toggle('active', btn.dataset.dtab === tab));
   document.querySelectorAll('.detail-tab-pane')
     .forEach(pane => pane.classList.toggle('hidden', pane.dataset.pane !== tab));
-}
-
-async function toggleShowArchived(checked) {
-  showArchived = checked;
-  await reloadProjects();
 }
 
 async function duplicateProject(id) {
@@ -2511,7 +2610,7 @@ function updateTargetMarginHint() {
 /* ================================================================== */
 /*  Project actions                                                    */
 /* ================================================================== */
-function openProjectModal(id = null) {
+function openProjectModal(id = null, returnFocusId) {
   editingProjectId = id;
   const p = id ? findProject(id) : null;
   document.getElementById('project-modal-title').textContent = p ? 'Edit Project' : 'New Project';
@@ -2538,7 +2637,7 @@ function openProjectModal(id = null) {
   updateTargetMarginHint();
   // Seed the tags widget with the project's existing tags (if any).
   tagsWidget.set(parseTagsString(p?.tags || ''));
-  openModal('project-modal');
+  openModal('project-modal', returnFocusId);
   document.getElementById('proj-name').focus();
 }
 
@@ -2607,13 +2706,15 @@ document.getElementById('btn-save-project').addEventListener('click', async () =
   }
 });
 
-async function deleteProject(id, e) {
+async function deleteProject(id, returnFocusId) {
   // Centered dialog — inline popover isn't reliable from context menus.
-  if (!await showConfirm({ title: 'Delete project?', message: 'This will remove the project and all its plates. This cannot be undone.', okText: 'Delete' })) return;
+  if (!await showConfirm({ title: 'Delete project?', message: 'This will remove the project and all its plates. This cannot be undone.', okText: 'Delete' })) {
+    if (returnFocusId) document.getElementById(returnFocusId)?.focus({ preventScroll: true });
+    return;
+  }
   // Remove from UI immediately
   projects = projects.filter(p => p.id !== id);
   if (detachedProject && detachedProject.id === id) detachedProject = null;
-  archivedCountCache = projects.filter(p => p.archived).length;
   window.location.hash = '#/';
   render();
   // Delete in background
@@ -2714,8 +2815,6 @@ function lockDerivedPrice(productionCost, marginPct, vatRate, designTotalExcl = 
 
 async function promptTargetMargin(projectId, current, exact = null) {
   const maxPct = MAX_MARGIN_PCT;
-  // findProject, not projects.find: an archived project opened by URL lives in
-  // `detachedProject`, and a miss would skip the derived-price validation.
   const proj = findProject(projectId);
   const lockCost = proj?.calculation?.pricing?.productionCost;
   const lockDesign = proj?.calculation?.designCosts?.designTotal || 0;
@@ -3387,12 +3486,41 @@ function renderSettingsTab(tab) {
   const el = document.getElementById('settings-content');
   switch (tab) {
     case 'general': el.innerHTML = renderGeneralSettings(); break;
+    case 'categories': el.innerHTML = renderProjectCategorySettings(); break;
     case 'printers': el.innerHTML = renderPrintersSettings(); break;
     case 'materials': el.innerHTML = renderMaterialsSettings(); break;
     case 'extras': el.innerHTML = renderExtrasSettings(); break;
     case 'margins': el.innerHTML = renderMarginsSettings(); break;
     case 'theme': el.innerHTML = renderThemeSettings(); break;
     case 'apps': el.innerHTML = '<p style="color:var(--text-muted)">Loading...</p>'; renderConnectedApps(el); break;
+  }
+}
+
+function renderProjectCategorySettings() {
+  return `${projectCategories.map(({ name }) => `<div class="settings-list-item">${esc(name)}</div>`).join('')}
+    <form class="settings-row project-category-form" onsubmit="addProjectCategory(event)">
+      <label for="project-category-name">New category</label>
+      <input type="text" id="project-category-name" name="name" required>
+      <button type="submit" class="btn btn-primary">Add Category</button>
+    </form>`;
+}
+
+async function addProjectCategory(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('button');
+  if (submit.disabled) return;
+  submit.disabled = true;
+  try {
+    const category = await POST('/api/project-categories', { name: form.elements.name.value });
+    if (!category) return;
+    mergeProjectCategories([category]);
+    if (currentView === 'list') render();
+    if (activeSettingsTab === 'categories') renderSettingsTab('categories');
+  } catch (e) {
+    showProjectError('Category not added', e.message);
+  } finally {
+    submit.disabled = false;
   }
 }
 
@@ -4405,7 +4533,7 @@ function attachLongPress() {
   });
 }
 
-function showProjectBottomSheet(projectId) {
+function showProjectBottomSheet(projectId, returnFocusId = '') {
   const p = findProject(projectId);
   if (!p) return;
   const archiveLabel = p.archived ? 'Unarchive' : 'Archive';
@@ -4413,9 +4541,10 @@ function showProjectBottomSheet(projectId) {
     <div class="bottom-sheet-header">${esc(p.name)}</div>
     <button class="bottom-sheet-item" onclick="hideBottomSheet();navigateToProject(${projectId})">Open</button>
     <button class="bottom-sheet-item" onclick="hideBottomSheet();duplicateProject(${projectId})">Duplicate</button>
-    <button class="bottom-sheet-item" onclick="hideBottomSheet();openProjectModal(${projectId})">Edit</button>
+    <button class="bottom-sheet-item" onclick="hideBottomSheet();openProjectModal(${projectId}, '${returnFocusId}')">Edit</button>
     <button class="bottom-sheet-item" onclick="hideBottomSheet();toggleArchive(${projectId})">${archiveLabel}</button>
-    <button class="bottom-sheet-item danger" onclick="hideBottomSheet();deleteProject(${projectId},event)">Delete</button>
+    <button class="bottom-sheet-item danger" onclick="hideBottomSheet();deleteProject(${projectId}, '${returnFocusId}')">Delete</button>
+    ${projectCategoryPicker(p)}
   `);
 }
 

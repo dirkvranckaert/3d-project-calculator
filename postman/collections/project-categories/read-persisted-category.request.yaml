@@ -1,0 +1,13 @@
+$kind: http-request
+name: read persisted category
+order: 7000
+url: '{{base_url}}/api/projects/{{project_id}}'
+method: GET
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('HTTP 200', () => pm.response.to.have.status(200));
+      pm.test('Project detail returns the persisted category', () => {
+        pm.expect(pm.response.json().category_id).to.eql(Number(pm.collectionVariables.get('category_id')));
+      });

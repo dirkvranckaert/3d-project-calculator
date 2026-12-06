@@ -1,0 +1,19 @@
+$kind: http-request
+name: move project
+order: 6000
+url: '{{base_url}}/api/projects/{{project_id}}/category'
+method: PATCH
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"category_id":{{category_id}}}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('HTTP 200', () => pm.response.to.have.status(200));
+      pm.test('Move returns the selected category', () => pm.expect(pm.response.json()).to.eql({
+        ok: true, category_id: Number(pm.collectionVariables.get('category_id')), archived: false,
+      }));

@@ -1,0 +1,17 @@
+$kind: http-request
+name: sign in locally
+order: 1000
+url: '{{base_url}}/login'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"username":"{{calc_admin_user}}","password":"{{calc_admin_pass}}"}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('HTTP 200', () => pm.response.to.have.status(200));
+      pm.collectionVariables.set('category_name', 'Postman Prototype ' + Date.now());

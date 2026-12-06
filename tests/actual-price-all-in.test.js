@@ -149,7 +149,8 @@ vm.createContext(sandbox);
 vm.runInContext(
   ['fmt', 'fmtPct', 'allInBasisText', 'lockBadge', 'lockSeedMarginPct', 'lockPromptArgs', 'renderPricingSection', 'renderSummaryCard']
     .map(extractFn).join('\n') +
-  '\nfunction renderTagsPills() { return ""; }\nfunction esc(s) { return String(s); }',
+  '\nfunction renderTagsPills() { return ""; }\nfunction esc(s) { return String(s); }\n' +
+  APP_JS.match(/^function escAttr\(.*$/m)[0],
   sandbox
 );
 const asProject = (calculation, sep = false, isCustom = true) => ({

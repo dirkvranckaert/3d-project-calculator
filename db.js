@@ -7,6 +7,8 @@ const calc = require('./calc');
 const MAX_TARGET_MARGIN_PCT = calc.maxReachableMarginPct();
 
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data', 'calculator.db');
+const DEFAULT_CATEGORY_ID = 1;
+const ARCHIVED_CATEGORY_ID = 2;
 
 let _db;
 
@@ -74,6 +76,17 @@ function bootstrap(db) {
       default_included INTEGER NOT NULL DEFAULT 0,
       default_quantity INTEGER NOT NULL DEFAULT 1
     );
+
+    /* ---- Project categories ---- */
+    CREATE TABLE IF NOT EXISTS project_categories (
+      id        INTEGER PRIMARY KEY,
+      name      TEXT NOT NULL,
+      name_key  TEXT NOT NULL UNIQUE
+    );
+    INSERT OR IGNORE INTO project_categories (id, name, name_key) VALUES
+      (${DEFAULT_CATEGORY_ID}, 'Default', 'default'),
+      (${ARCHIVED_CATEGORY_ID}, 'Archived', 'archived'),
+      (3, 'Customer Request', 'customer request');
 
     /* ---- Projects ---- */
     CREATE TABLE IF NOT EXISTS projects (
@@ -205,6 +218,9 @@ function migrate(db) {
   addCol('project_plates', 'source_plate_index', 'INTEGER');
   addCol('project_plates', 'source_file_id', 'TEXT');
   addCol('projects', 'archived', 'INTEGER NOT NULL DEFAULT 0');
+  // NULL resolves to Default for active projects. Existing archive flags still
+  // decide archive membership, so adding the column requires no row backfill.
+  addCol('projects', 'active_category_id', 'INTEGER REFERENCES project_categories(id)');
   // Design cost module (2026-06-02)
   addCol('projects', 'is_custom', 'INTEGER NOT NULL DEFAULT 0');
   addCol('project_extra_hours', 'is_design_cost', 'INTEGER NOT NULL DEFAULT 0');
@@ -590,4 +606,4 @@ function getAllSettings(db) {
   return out;
 }
 
-module.exports = { getDb, getSetting, setSetting, getAllSettings };
+module.exports = { getDb, getSetting, setSetting, getAllSettings, DEFAULT_CATEGORY_ID, ARCHIVED_CATEGORY_ID };

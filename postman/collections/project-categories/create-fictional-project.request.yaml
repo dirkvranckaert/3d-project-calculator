@@ -1,0 +1,19 @@
+$kind: http-request
+name: create fictional project
+order: 5000
+url: '{{base_url}}/api/projects'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"name":"Fictional Postman Fixture"}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('HTTP 201', () => pm.response.to.have.status(201));
+      const project = pm.response.json();
+      pm.test('Project starts in Default', () => pm.expect(project.category_id).to.eql(1));
+      pm.collectionVariables.set('project_id', project.id);
