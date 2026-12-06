@@ -3515,6 +3515,10 @@ function editProjectCategory(id) {
   const category = projectCategories.find(category => category.id === id);
   const body = document.getElementById('edit-dialog-body');
   const save = document.getElementById('btn-edit-dialog-save');
+  save.style.display = '';
+  save.disabled = false;
+  save.textContent = 'Save';
+  document.querySelector('#edit-dialog .modal-footer [data-close]').textContent = 'Cancel';
   document.getElementById('edit-dialog-title').textContent = 'Rename Category';
   body.innerHTML = `<label for="edit-category-name">Category name</label>
     <input type="text" id="edit-category-name" aria-describedby="edit-category-error">
@@ -3535,7 +3539,11 @@ function editProjectCategory(id) {
       categoryRenameVersion++;
       mergeProjectCategories([updated]);
       if (currentView === 'list') render();
-      if (activeSettingsTab === 'categories') renderSettingsTab('categories');
+      const renameButton = document.getElementById(`rename-category-${id}`);
+      if (renameButton) {
+        renameButton.closest('.settings-list-item').querySelector('.name').textContent = updated.name;
+        renameButton.setAttribute('aria-label', `Rename ${updated.name}`);
+      }
       if (input.isConnected && input.closest('.modal-overlay').classList.contains('open')) closeModal('edit-dialog');
     } catch (e) {
       error.textContent = e.message;
