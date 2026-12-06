@@ -1,0 +1,19 @@
+$kind: http-request
+name: reject reserved rename
+order: 9000
+url: '{{base_url}}/api/project-categories/{{category_id}}'
+method: PATCH
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"name":" aLL "}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('HTTP 409', () => pm.response.to.have.status(409));
+      pm.test('All is unavailable', () => {
+        pm.expect(pm.response.json().error).to.eql('That category name is already in use.');
+      });

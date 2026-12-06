@@ -606,20 +606,46 @@ app.get('/api/project-categories', (_req, res) => {
   res.json(listProjectCategories(getDb()));
 });
 
-app.post('/api/project-categories', (req, res) => {
-  const rawName = req.body?.name;
+function categoryName(rawName) {
   const name = typeof rawName === 'string' ? rawName.trim().normalize('NFC') : '';
-  if (!name || [...name].length > 60 || /\p{Cc}/u.test(name)) {
-    return res.status(400).json({ error: 'Enter a category name of 1–60 characters with no control characters.' });
-  }
+  return name && [...name].length <= 60 && !/\p{Cc}/u.test(name) ? name : null;
+}
+
+const invalidCategoryName = 'Enter a category name of 1–60 characters with no control characters.';
+const unavailableCategoryName = 'That category name is already in use.';
+
+app.post('/api/project-categories', (req, res) => {
+  const name = categoryName(req.body?.name);
+  if (!name) return res.status(400).json({ error: invalidCategoryName });
   const nameKey = name.toLowerCase();
   const db = getDb();
   const category = nameKey === 'all' ? null : db.prepare(`
     INSERT INTO project_categories (name, name_key) VALUES (?, ?)
     ON CONFLICT(name_key) DO NOTHING RETURNING id, name
   `).get(name, nameKey);
-  if (!category) return res.status(409).json({ error: 'That category name is already in use.' });
+  if (!category) return res.status(409).json({ error: unavailableCategoryName });
   res.status(201).json(category);
+});
+
+app.patch('/api/project-categories/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const db = getDb();
+  if (!/^\d+$/.test(req.params.id) || !Number.isSafeInteger(id) ||
+      !db.prepare('SELECT 1 FROM project_categories WHERE id = ?').get(id)) {
+    return res.status(404).json({ error: 'Project category not found.' });
+  }
+  const name = categoryName(req.body?.name);
+  if (!name) return res.status(400).json({ error: invalidCategoryName });
+  const nameKey = name.toLowerCase();
+  const category = nameKey === 'all' ? null : db.prepare(`
+    UPDATE project_categories SET name = @name, name_key = @nameKey
+    WHERE id = @id AND NOT EXISTS (
+      SELECT 1 FROM project_categories WHERE name_key = @nameKey AND id <> @id
+    )
+    RETURNING id, name
+  `).get({ id, name, nameKey });
+  if (!category) return res.status(409).json({ error: unavailableCategoryName });
+  res.json(category);
 });
 
 app.get('/api/projects/archived-count', (_req, res) => {

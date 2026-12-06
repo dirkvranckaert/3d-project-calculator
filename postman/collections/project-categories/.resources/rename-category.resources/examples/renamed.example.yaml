@@ -1,0 +1,21 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: PATCH
+  url: '{{base_url}}/api/project-categories/4'
+  headers:
+    - key: Content-Type
+      value: application/json
+  body:
+    type: json
+    content: '{"name":" Prototypes Renamed "}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+    - key: Content-Type
+      value: application/json
+  body:
+    type: json
+    content: '{"id":4,"name":"Prototypes Renamed"}'
+order: 1000
